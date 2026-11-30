@@ -16,6 +16,7 @@ enum Act {
     Name(NameWhat, String),
     Confirm(ConfirmWhat),
     New(usize),
+    Agents(Vec<(usize, bool)>),
 }
 
 fn primary(ui: &mut Ui, label: &str) -> bool {
@@ -150,6 +151,42 @@ impl StoryApp {
                         }
                     });
                 }
+                Dialog::Agents(rows) => {
+                    ui.heading("Agents IA");
+                    ui.label("Claude, Codex et d'autres agents peuvent créer, dessiner et exporter tes storyboards dans StoryCraft. Un agent connecté lit le projet ouvert quand tu le lui demandes.");
+                    ui.add_space(8.0);
+                    for r in rows.iter_mut() {
+                        ui.checkbox(&mut r.on, r.agent.name);
+                    }
+                    if rows.is_empty() {
+                        faint(ui, "Aucun agent connu n'est installé sur cet ordinateur.");
+                    }
+                    ui.add_space(6.0);
+                    if ui.button("Copier la configuration").on_hover_text("Pour un agent absent de la liste : à coller dans ses réglages MCP.").clicked() {
+                        match storycraft_mcp::connect::exe() {
+                            Ok(exe) => {
+                                ui.ctx().copy_text(storycraft_mcp::connect::snippet(&exe));
+                                self.toast("Configuration copiée.");
+                            }
+                            Err(e) => self.toast(e),
+                        }
+                    }
+                    let first = !rows.is_empty() && rows.iter().all(|r| !r.was);
+                    buttons(ui, &mut |ui| {
+                        if rows.is_empty() {
+                            if primary(ui, "OK") || enter {
+                                act = Some(Act::Close);
+                            }
+                            return;
+                        }
+                        if primary(ui, if first { "Connecter" } else { "Appliquer" }) || enter {
+                            act = Some(Act::Agents(rows.iter().enumerate().filter(|(_, r)| r.on || r.was).map(|(i, r)| (i, r.on)).collect()));
+                        }
+                        if ui.button(if first { "Plus tard" } else { "Annuler" }).clicked() {
+                            act = Some(Act::Close);
+                        }
+                    });
+                }
                 Dialog::About => {
                     ui.vertical_centered(|ui| {
                         let brand = self.icons.brand(ui.ctx());
@@ -174,6 +211,11 @@ impl StoryApp {
         match act {
             None => self.dialogs.push(d),
             Some(Act::Close) => {}
+            Some(Act::Agents(list)) => {
+                if let Dialog::Agents(rows) = d {
+                    self.connect_agents(&rows, &list);
+                }
+            }
             Some(Act::Save(after)) => {
                 if self.save() {
                     self.go(after);

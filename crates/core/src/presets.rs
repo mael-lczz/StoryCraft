@@ -67,10 +67,14 @@ fn add(out: &mut Vec<Preset>, category: &'static str, name: impl Into<String>, s
 
 const W: f64 = 9.0;
 
-/// Sous-tracés éditables à partir d'un chemin SVG.
 fn svg(d: &str) -> Vec<SubPath> {
+    svg_paths(d).unwrap_or_else(|e| panic!("{e} : {d}"))
+}
+
+/// Sous-tracés éditables à partir d'un chemin SVG.
+pub fn svg_paths(d: &str) -> Result<Vec<SubPath>, String> {
     let mut out: Vec<SubPath> = Vec::new();
-    let path = BezPath::from_svg(d).unwrap_or_else(|e| panic!("chemin invalide ({e}) : {d}"));
+    let path = BezPath::from_svg(d).map_err(|e| format!("chemin SVG invalide ({e})"))?;
     let curve = |out: &mut Vec<SubPath>, a: Point, b: Point, p: Point| {
         let s = out.last_mut().unwrap();
         s.anchors.last_mut().unwrap().hout = Some(a);
@@ -96,7 +100,7 @@ fn svg(d: &str) -> Vec<SubPath> {
             }
         }
     }
-    out
+    Ok(out)
 }
 
 fn styled(fill: Option<Rgba>, width: f64) -> Style {

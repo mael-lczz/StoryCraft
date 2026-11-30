@@ -173,11 +173,13 @@ pub struct Settings {
     pub autosave: bool,
     pub scale_strokes: bool,
     pub last_dir: Option<PathBuf>,
+    /// La connexion aux agents IA a déjà été proposée.
+    pub agents_asked: bool,
 }
 
 impl Default for Settings {
     fn default() -> Self {
-        Settings { recent: Vec::new(), autosave: true, scale_strokes: true, last_dir: None }
+        Settings { recent: Vec::new(), autosave: true, scale_strokes: true, last_dir: None, agents_asked: false }
     }
 }
 

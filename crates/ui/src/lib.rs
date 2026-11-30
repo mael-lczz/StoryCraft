@@ -1,6 +1,7 @@
 //! Interface de StoryCraft (egui), dans les conventions de la suite ArtCraft.
 
 mod actions;
+mod agents;
 mod app;
 mod canvas;
 mod chrome;

@@ -905,3 +905,101 @@ fn raccourcis_clavier() {
     h.run_steps(3);
     assert_eq!(items(&h, 0).len(), 3, "Retour arrière dans un champ ne supprime pas d'objet");
 }
+
+// --- Agents IA -----------------------------------------------------------------------------------
+
+fn agent(h: &mut H, tool: &str, args: serde_json::Value) -> Result<serde_json::Value, String> {
+    let r = h.state_mut().agent_call(tool, &args);
+    h.run_steps(4);
+    r.map(|c| match &c[0] {
+        storycraft_mcp::Content::Json(v) => v.clone(),
+        storycraft_mcp::Content::Png(b) => b.len().into(),
+    })
+}
+
+#[test]
+fn agent_pilote_l_app() {
+    use serde_json::json;
+    let mut h = harness();
+    assert_eq!(agent(&mut h, "get_project", json!({})).unwrap()["open"], false);
+    agent(&mut h, "new_project", json!({"title": "Agent", "per_page": 4})).unwrap();
+    assert!(h.state().open && h.state().dirty);
+    let r = agent(&mut h, "add_shots", json!({"shots": [{"duration": "3", "values": {"action": "Léa entre"}}, {}, {}]})).unwrap();
+    let id = r["shots"][0]["shot_id"].as_u64().unwrap();
+    agent(&mut h, "draw", json!({"shot_id": id, "items": [
+        {"type": "rect", "x": 0, "y": 600, "w": 1600, "h": 300, "fill": "#e4e4e4"},
+        {"type": "preset", "preset": "Homme debout, de face", "x": 500, "y": 460},
+        {"type": "text", "text": "CAFÉ", "x": 1000, "y": 200, "size": 120},
+    ]})).unwrap();
+    assert_eq!(items(&h, 0).len(), 3);
+    shot(&mut h, "agent");
+
+    // Les modifications de l'agent s'annulent une à une, jamais celles de l'utilisateur.
+    agent(&mut h, "undo", json!({})).unwrap();
+    assert!(items(&h, 0).is_empty());
+    run(&mut h, Cmd::Redo);
+    assert_eq!(items(&h, 0).len(), 3);
+    assert!(agent(&mut h, "undo", json!({})).is_err());
+    agent(&mut h, "update_shots", json!({"shots": [{"shot_id": id, "duration": "5"}]})).unwrap();
+    run(&mut h, Cmd::AddShot);
+    assert!(agent(&mut h, "undo", json!({})).is_err());
+    run(&mut h, Cmd::Undo);
+    run(&mut h, Cmd::Undo);
+    assert_eq!(h.state().project.shots[0].duree, "3");
+
+    // Un champ ouvert que l'agent change se referme, un champ d'un autre plan reste ouvert.
+    h.state_mut().field_edit = Some(FieldEdit { slot: page_slot(id), text: "Léa entre".into(), focus: true, popup: false });
+    agent(&mut h, "update_shots", json!({"shots": [{"shot_id": id, "duration": "6"}]})).unwrap();
+    assert!(h.state().field_edit.is_some());
+    agent(&mut h, "update_shots", json!({"shots": [{"shot_id": id, "values": {"action": "Léa sort"}}]})).unwrap();
+    assert!(h.state().field_edit.is_none());
+
+    // Supprimer le plan actif, la sélection et le tracé en cours ne laisse rien en suspens.
+    h.state_mut().activate(Some(id));
+    run(&mut h, Cmd::SelectAll);
+    h.state_mut().pen = Some(PenState { shot: id, anchors: vec![Anchor::corner(0.0, 0.0), Anchor::corner(9.0, 9.0)] });
+    agent(&mut h, "delete_shots", json!({"shot_ids": [id]})).unwrap();
+    assert!(h.state().pen.is_none() && h.state().selection.is_empty());
+    assert!(h.state().active.is_some_and(|a| a != id));
+
+    // Un travail jamais enregistré n'est pas remplacé.
+    assert!(agent(&mut h, "new_project", json!({})).unwrap_err().contains("enregistr"));
+    let file = home().join("agent.storycraft");
+    agent(&mut h, "save_project", json!({"path": file})).unwrap();
+    assert!(!h.state().dirty && h.state().path.as_ref() == Some(&file));
+    h.state_mut().settings.autosave = false;
+    agent(&mut h, "set_layout", json!({"title": "Autre"})).unwrap();
+    assert!(agent(&mut h, "new_project", json!({})).is_err(), "sans enregistrement automatique, l'utilisateur décide");
+    h.state_mut().settings.autosave = true;
+    agent(&mut h, "new_project", json!({})).unwrap();
+    assert_eq!(agent(&mut h, "open_project", json!({"path": file})).unwrap()["title"], "Autre");
+}
+
+fn page_slot(id: u64) -> storycraft_core::page::Slot {
+    storycraft_core::page::Slot::Field(id, "action".into())
+}
+
+#[test]
+fn fenetre_agents() {
+    use crate::agents::Row;
+    let mut h = harness();
+    let d = home().join("faux-home");
+    std::fs::create_dir_all(d.join(".codex")).unwrap();
+    std::fs::write(d.join(".claude.json"), "{\"a\": 1}").unwrap();
+    let rows: Vec<Row> = storycraft_mcp::connect::agents_in(&d, &d.join("conf"))
+        .into_iter()
+        .filter(|a| a.detected())
+        .map(|agent| Row { agent, was: false, on: true })
+        .collect();
+    h.state_mut().dialogs.push(Dialog::Agents(rows));
+    h.run_steps(4);
+    shot(&mut h, "agents");
+    h.get_by_label("Codex").click();
+    h.run_steps(3);
+    h.get_by_label("Connecter").click();
+    h.run_steps(4);
+    let on: Vec<bool> = storycraft_mcp::connect::agents_in(&d, &d.join("conf")).iter().filter(|a| a.detected()).map(|a| a.command().is_some()).collect();
+    assert_eq!(on, [true, false], "Claude Code connecté, Codex décoché");
+    assert!(std::fs::read_to_string(d.join(".claude.json")).unwrap().contains("\"a\": 1"));
+    shot(&mut h, "agents-connectes");
+}

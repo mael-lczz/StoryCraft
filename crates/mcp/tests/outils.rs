@@ -1,0 +1,231 @@
+//! Le serveur MCP complet, message par message.
+
+use serde_json::{Value, json};
+use std::path::PathBuf;
+use storycraft_mcp::{Server, Session, tools};
+
+fn server() -> Server {
+    let mut s = Session::default();
+    Server::new(Box::new(move |n: &str, a: &Value| tools::call(&mut s, n, a)))
+}
+
+fn send(s: &mut Server, method: &str, params: Value) -> Value {
+    s.message(json!({"jsonrpc": "2.0", "id": 1, "method": method, "params": params})).unwrap()
+}
+
+/// Résultat d'un outil, ou son message d'erreur.
+fn try_call(s: &mut Server, name: &str, args: Value) -> Result<Value, String> {
+    let r = send(s, "tools/call", json!({"name": name, "arguments": args}));
+    let c = &r["result"]["content"][0];
+    if r["result"]["isError"] == json!(true) {
+        return Err(c["text"].as_str().unwrap().into());
+    }
+    Ok(if c["type"] == "image" { c["data"].clone() } else { serde_json::from_str(c["text"].as_str().unwrap()).unwrap() })
+}
+fn call(s: &mut Server, name: &str, args: Value) -> Value {
+    try_call(s, name, args.clone()).unwrap_or_else(|e| panic!("{name} {args} : {e}"))
+}
+
+fn dir(name: &str) -> PathBuf {
+    let d = std::env::temp_dir().join(format!("storycraft-mcp-{name}-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&d);
+    std::fs::create_dir_all(&d).unwrap();
+    d
+}
+
+#[test]
+fn protocole() {
+    let mut s = server();
+    let r = send(&mut s, "initialize", json!({"protocolVersion": "2025-11-25", "capabilities": {}, "clientInfo": {"name": "t", "version": "0"}}));
+    assert_eq!(r["result"]["protocolVersion"], "2025-11-25");
+    assert_eq!(r["result"]["serverInfo"]["name"], "storycraft");
+    assert_eq!(send(&mut s, "initialize", json!({"protocolVersion": "1999-01-01"}))["result"]["protocolVersion"], "2025-06-18");
+    assert!(s.message(json!({"jsonrpc": "2.0", "method": "notifications/initialized"})).is_none());
+    assert_eq!(send(&mut s, "ping", json!({}))["result"], json!({}));
+    assert_eq!(send(&mut s, "inconnu", json!({}))["error"]["code"], -32601);
+    assert_eq!(send(&mut s, "tools/call", json!({"name": "rm"}))["error"]["code"], -32602);
+    let mut out = Vec::new();
+    s.serve(&b"\n{pas du json\n{\"jsonrpc\":\"2.0\",\"id\":\"a\",\"method\":\"ping\"}"[..], &mut out).unwrap();
+    let lines: Vec<Value> = String::from_utf8(out).unwrap().lines().map(|l| serde_json::from_str(l).unwrap()).collect();
+    assert_eq!((lines.len(), lines[0]["error"]["code"].as_i64(), lines[1]["id"].as_str()), (2, Some(-32700), Some("a")));
+}
+
+#[test]
+fn schemas() {
+    let defs = tools::definitions();
+    let mut names: Vec<&str> = defs.as_array().unwrap().iter().map(|t| t["name"].as_str().unwrap()).collect();
+    for t in defs.as_array().unwrap() {
+        let props = t["inputSchema"]["properties"].as_object().unwrap();
+        for r in t["inputSchema"]["required"].as_array().unwrap() {
+            assert!(props.contains_key(r.as_str().unwrap()), "{} : {r}", t["name"]);
+        }
+        // Chaque outil existe : jamais « Outil inconnu ».
+        let mut s = Session::default();
+        let e = tools::call(&mut s, t["name"].as_str().unwrap(), &json!({}));
+        assert!(!e.is_err_and(|e| e.contains("Outil inconnu")), "{}", t["name"]);
+    }
+    let n = names.len();
+    names.sort();
+    names.dedup();
+    assert_eq!(names.len(), n);
+}
+
+#[test]
+fn storyboard_complet() {
+    let d = dir("complet");
+    let mut s = server();
+    assert_eq!(call(&mut s, "get_project", json!({}))["open"], false);
+    assert!(try_call(&mut s, "add_shots", json!({"shots": [{}]})).unwrap_err().contains("new_project"));
+    let p = call(&mut s, "new_project", json!({"title": "Café", "ratio": "2.39:1", "per_page": 4, "orientation": "landscape"}));
+    assert_eq!((p["shots"].as_array().unwrap().len(), p["per_page"].as_u64()), (2, Some(4)));
+    // Les plans vierges sont remplacés ; champ par libellé, durée numérique.
+    let r = call(&mut s, "add_shots", json!({"shots": [
+        {"duration": 3, "values": {"Action": "Léa entre", "valeur": "Plan large"}},
+        {"duration": "2,5 s", "number": "1B", "values": {"Voix off": "Bonjour"}},
+        {}, {}, {},
+    ]}));
+    assert_eq!(r["shots"][1]["number"], "1B");
+    let id = r["shots"][0]["shot_id"].as_u64().unwrap();
+    let h = r["frame_height"].as_f64().unwrap();
+    assert!((h - 1600.0 / 2.39).abs() < 0.1);
+    let p = call(&mut s, "get_project", json!({}));
+    assert_eq!((p["shots"].as_array().unwrap().len(), p["pages"].as_u64(), p["total_duration"].as_str()), (5, Some(2), Some("5,5 s")));
+    assert_eq!(p["shots"][0]["values"], json!({"action": "Léa entre", "valeur": "Plan large"}));
+    assert_eq!(p["shots"][1]["values"], json!({"voix": "Bonjour"}));
+
+    let found = call(&mut s, "list_presets", json!({"query": "femme debout profil"}));
+    let preset = found["presets"][0]["name"].as_str().unwrap().to_string();
+    std::fs::write(d.join("fond.png"), tiny_png(40, 10)).unwrap();
+    let r = call(&mut s, "draw", json!({"shot_id": id, "items": [
+        {"type": "rect", "x": 0, "y": 500, "w": 1600, "h": 200, "fill": "#dddddd", "stroke": "none", "name": "Sol"},
+        {"type": "preset", "preset": preset, "x": 400, "y": 350, "h": 400, "flip": "h"},
+        {"type": "ellipse", "x": 900, "y": 100, "w": 200, "h": 200, "dash": [20, 10]},
+        {"type": "polygon", "x": 1200, "y": 100, "w": 200, "h": 200, "sides": 5, "rotate": 30},
+        {"type": "line", "x": 500, "y": 300, "x2": 800, "y2": 300, "stroke": "#e8401c", "arrow_end": true},
+        {"type": "path", "d": "M 0 0 Q 100 200 300 100 Z"},
+        {"type": "path", "points": [[10, 10], [50, 90], [90, 10]], "closed": true},
+        {"type": "text", "text": "CAFÉ", "x": 800, "y": 20, "align": "center", "bold": true},
+        {"type": "image", "path": d.join("fond.png")},
+    ]}));
+    let ids: Vec<u64> = r["items"].as_array().unwrap().iter().map(|i| i["id"].as_u64().unwrap()).collect();
+    assert_eq!(ids.len(), 9);
+    let shot = call(&mut s, "get_shot", json!({"shot_id": id}));
+    let items = shot["items"].as_array().unwrap();
+    assert_eq!(items[0]["type"], "image", "l'image de fond passe derrière");
+    assert_eq!((items[0]["x"].as_f64(), items[0]["w"].as_f64()), (Some(0.0), Some(1600.0)));
+    let by = |id: u64| items.iter().find(|i| i["id"] == id).unwrap();
+    assert!((by(ids[1])["h"].as_f64().unwrap() - 400.0).abs() < 1.0);
+    let text = by(ids[7]);
+    assert!((text["x"].as_f64().unwrap() + text["w"].as_f64().unwrap() / 2.0 - 800.0).abs() < 0.2);
+
+    let r = call(&mut s, "update_items", json!({"shot_id": id, "items": [
+        {"id": ids[2], "center": [300, 300], "scale": 2, "fill": "#ff0000"},
+        {"id": ids[7], "text": "BAR", "size": 100, "order": "back", "locked": true},
+    ]}));
+    let e = &r["items"][0];
+    assert_eq!((e["x"].as_f64(), e["w"].as_f64(), e["fill"].as_str()), (Some(100.0), Some(400.0), Some("#ff0000")));
+    assert_eq!(call(&mut s, "get_shot", json!({"shot_id": id}))["items"][0]["text"], "BAR");
+    assert!(try_call(&mut s, "update_items", json!({"shot_id": id, "items": [{"id": ids[7], "dx": 5}]})).unwrap_err().contains("verrouillé"));
+    assert!(try_call(&mut s, "delete_items", json!({"shot_id": id, "ids": [ids[7]]})).unwrap_err().contains("verrouillé"));
+    assert_eq!(call(&mut s, "delete_items", json!({"shot_id": id, "ids": [ids[5], ids[6]]}))["remaining"], 7);
+
+    for args in [json!({"shot_id": id}), json!({"page": 2, "width": 300}), json!({})] {
+        let png = call(&mut s, "render", args);
+        assert!(png.as_str().unwrap().starts_with("iVBOR"));
+    }
+    assert!(try_call(&mut s, "render", json!({"page": 3})).is_err());
+
+    let copy = call(&mut s, "duplicate_shot", json!({"shot_id": id}))["shot_id"].as_u64().unwrap();
+    let order = call(&mut s, "move_shot", json!({"shot_id": copy, "position": 5}))["order"].clone();
+    assert_eq!(order[5], copy);
+    assert_eq!(call(&mut s, "move_shot", json!({"shot_id": copy, "position": 0}))["order"][0], copy);
+    call(&mut s, "delete_shots", json!({"shot_ids": [copy]}));
+    call(&mut s, "undo", json!({}));
+    assert_eq!(call(&mut s, "get_project", json!({}))["shots"].as_array().unwrap().len(), 6);
+
+    let f = call(&mut s, "set_fields", json!({"fields": [
+        {"id": "SFX", "visible": false}, {"label": "Lumière", "options": ["Jour", "Nuit"], "position": 0}, {"id": "musique", "remove": true},
+    ]}));
+    assert_eq!(f["fields"][0]["label"], "Lumière");
+    let long = "mot ".repeat(400);
+    let r = call(&mut s, "update_shots", json!({"shots": [{"shot_id": id, "values": {"lumiere": "Jour", "action": long}}]}));
+    assert_eq!(r["overflowing_texts"][0], json!({"shot_id": id, "field": "action"}));
+    call(&mut s, "set_layout", json!({"template": "6 cases 16:9, page portrait", "ratio": "4:3"}));
+
+    // Fichiers : extension ajoutée, rien d'écrasé sans accord.
+    let path = d.join("projet");
+    assert!(try_call(&mut s, "save_project", json!({})).is_err());
+    assert!(try_call(&mut s, "new_project", json!({})).unwrap_err().contains("save_project"));
+    assert!(call(&mut s, "save_project", json!({"path": path}))["saved"].as_str().unwrap().ends_with("projet.storycraft"));
+    call(&mut s, "save_project", json!({}));
+    let pdf = d.join("a.pdf");
+    call(&mut s, "export_pdf", json!({"path": pdf}));
+    assert!(std::fs::read(&pdf).unwrap().starts_with(b"%PDF"));
+    assert!(try_call(&mut s, "export_pdf", json!({"path": pdf})).unwrap_err().contains("existe déjà"));
+    call(&mut s, "export_pdf", json!({"path": pdf, "overwrite": true}));
+    assert!(try_call(&mut s, "export_pdf", json!({"path": "relatif.pdf"})).unwrap_err().contains("absolu"));
+    call(&mut s, "new_project", json!({"shots": [{"duration": "1"}]}));
+    call(&mut s, "save_project", json!({"path": d.join("autre")}));
+    let p = call(&mut s, "open_project", json!({"path": d.join("projet.storycraft")}));
+    assert_eq!((p["title"].as_str(), p["shots"].as_array().unwrap().len()), (Some("Café"), 6));
+    std::fs::remove_dir_all(d).unwrap();
+}
+
+#[test]
+fn erreurs_sans_effet() {
+    let mut s = server();
+    call(&mut s, "new_project", json!({}));
+    let p = call(&mut s, "get_project", json!({}));
+    let id = p["shots"][0]["shot_id"].clone();
+    for (tool, args) in [
+        ("add_shots", json!({"shots": [{"duration": "3"}, {"duration": "bientôt"}]})),
+        ("add_shots", json!({"shots": [{"values": {"couleur": "x"}}]})),
+        ("add_shots", json!({"shots": [{"duree": "3"}]})),
+        ("update_shots", json!({"shots": [{"shot_id": 999}]})),
+        ("draw", json!({"shot_id": id, "items": [{"type": "rect", "x": 0, "y": 0, "w": 5, "h": 5}, {"type": "rect", "x": 0}]})),
+        ("draw", json!({"shot_id": id, "items": [{"type": "rect", "x": 0, "y": 0, "w": -5, "h": 5}]})),
+        ("draw", json!({"shot_id": id, "items": [{"type": "rect", "x": 0, "y": 0, "w": 5, "h": 5, "color": "red"}]})),
+        ("draw", json!({"shot_id": id, "items": [{"type": "rect", "x": 0, "y": 0, "w": 5, "h": 5, "fill": "rouge"}]})),
+        ("draw", json!({"shot_id": id, "items": [{"type": "path", "d": "pas un chemin"}]})),
+        ("draw", json!({"shot_id": id, "items": [{"type": "path", "d": "M 0 0 L 1e300 0"}]})),
+        ("draw", json!({"shot_id": id, "items": [{"type": "path", "points": [[1, 1]]}]})),
+        ("draw", json!({"shot_id": id, "items": [{"type": "preset", "preset": "licorne"}]})),
+        ("draw", json!({"shot_id": id, "items": [{"type": "image", "data": "AAAA"}]})),
+        ("draw", json!({"shot_id": id, "items": [{"type": "image", "path": "/etc/hosts"}]})),
+        ("draw", json!({"shot_id": id, "items": [{"type": "sphère"}]})),
+        ("update_items", json!({"shot_id": id, "items": [{"id": 12345, "dx": 1}]})),
+        ("set_layout", json!({"per_page": 5})),
+        ("set_layout", json!({"ratio": "0:9"})),
+        ("set_layout", json!({"ratio": "grand"})),
+        ("set_layout", json!({"template": "inconnu"})),
+        ("set_fields", json!({"fields": [{"id": "inconnu", "visible": true}]})),
+        ("delete_items", json!({"shot_id": id})),
+        ("render", json!({"shot_id": id, "page": 1})),
+        ("get_project", json!({"x": 1})),
+    ] {
+        assert!(try_call(&mut s, tool, args.clone()).is_err(), "{tool} {args}");
+        assert_eq!(call(&mut s, "get_project", json!({})), p, "{tool} {args}");
+    }
+    // Le dernier plan supprimé laisse un plan vierge.
+    let all: Vec<&Value> = p["shots"].as_array().unwrap().iter().map(|s| &s["shot_id"]).collect();
+    call(&mut s, "delete_shots", json!({"shot_ids": all}));
+    assert_eq!(call(&mut s, "get_project", json!({}))["shots"].as_array().unwrap().len(), 1);
+}
+
+#[test]
+fn chemins_svg_tordus() {
+    let mut s = server();
+    let p = call(&mut s, "new_project", json!({}));
+    let id = &p["shots"][0]["shot_id"];
+    for d in ["", "Z", "M", "M 0 0", "M 0 0 Z", "M 0 0 Z Z", "M 0 0 Z L 5 5", "M 0 0 L 9 9 Z C 1 2 3 4 5 6", "M0 0 A 5 5 0 1 1 9 9 M 4 4", "L 5 5", "M 0 0 M 1 1 T 4 4", "M0,0 l 5,5 z l 3,3 z q 1 1 2 2"] {
+        let r = try_call(&mut s, "draw", json!({"shot_id": id, "items": [{"type": "path", "d": d}]}));
+        assert!(!r.as_ref().is_err_and(|e| e.contains("interne")), "« {d} » : {r:?}");
+    }
+    call(&mut s, "render", json!({"shot_id": id}));
+}
+
+fn tiny_png(w: u32, h: u32) -> Vec<u8> {
+    let mut p = tiny_skia::Pixmap::new(w, h).unwrap();
+    p.fill(tiny_skia::Color::from_rgba8(80, 120, 200, 255));
+    p.encode_png().unwrap()
+}

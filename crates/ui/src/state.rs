@@ -179,6 +179,7 @@ pub enum Dialog {
     Message { title: String, text: String },
     Shortcuts,
     About,
+    Agents(Vec<crate::agents::Row>),
     Confirm { title: String, text: String, ok: &'static str, what: ConfirmWhat },
     NewProject { template: usize },
 }

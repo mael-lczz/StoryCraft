@@ -172,6 +172,9 @@ impl Shot {
             self.values.insert(field.into(), v);
         }
     }
+    pub fn is_blank(&self) -> bool {
+        self.num.is_none() && self.duree.is_empty() && self.values.is_empty() && self.items.is_empty()
+    }
     pub fn seconds(&self) -> f64 {
         parse_duration(&self.duree).unwrap_or(0.0)
     }

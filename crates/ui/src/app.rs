@@ -73,6 +73,8 @@ pub struct StoryApp {
     recovery_rev: u64,
     recovery_path: PathBuf,
     pub recoveries: Vec<PathBuf>,
+    /// Appels des agents IA.
+    pub agents: crate::agents::Agents,
     quitting: bool,
     title_sent: String,
     /// Événements à rejouer dans egui (menu natif quand un champ a le focus).
@@ -143,6 +145,7 @@ impl StoryApp {
             recovery_rev: 1,
             recovery_path: store::recovery_dir().join(format!("{}-{}.{}", timestamp(), std::process::id(), store::EXT)),
             recoveries: store::recoveries(),
+            agents: Default::default(),
             quitting: false,
             title_sent: String::new(),
             inject: Vec::new(),
@@ -327,17 +330,22 @@ impl StoryApp {
         self.save_to(&p)
     }
 
-    pub fn save_to(&mut self, p: &Path) -> bool {
+    pub fn try_save(&mut self, p: &Path) -> Result<(), String> {
         self.finish_edits();
-        match store::save(p, &self.project, &self.assets) {
+        store::save(p, &self.project, &self.assets)?;
+        self.path = Some(p.to_path_buf());
+        self.dirty = false;
+        self.history.key.clear();
+        self.last_saved_rev = self.rev;
+        self.settings.push_recent(p);
+        self.remember_dir(p);
+        self.clear_recovery();
+        Ok(())
+    }
+
+    pub fn save_to(&mut self, p: &Path) -> bool {
+        match self.try_save(p) {
             Ok(()) => {
-                self.path = Some(p.to_path_buf());
-                self.dirty = false;
-                self.history.key.clear();
-                self.last_saved_rev = self.rev;
-                self.settings.push_recent(p);
-                self.remember_dir(p);
-                self.clear_recovery();
                 self.toast("Projet enregistré.");
                 true
             }
@@ -698,6 +706,12 @@ impl eframe::App for StoryApp {
         false
     }
 
+    /// Appelée aussi quand la fenêtre est masquée.
+    fn logic(&mut self, ctx: &Context, _frame: &mut eframe::Frame) {
+        self.answer_agents(ctx);
+        self.autosave_tick(ctx);
+    }
+
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
         let t0 = Instant::now();
@@ -748,7 +762,6 @@ impl eframe::App for StoryApp {
         }
         self.show_dialogs(&ctx);
         self.show_toast(&ctx);
-        self.autosave_tick(&ctx);
 
         let title = self.window_title();
         if title != self.title_sent {

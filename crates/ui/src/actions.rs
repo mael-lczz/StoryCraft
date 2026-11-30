@@ -12,7 +12,7 @@ impl StoryApp {
     pub fn run(&mut self, ctx: &egui::Context, cmd: Cmd) {
         let needs_project = !matches!(
             cmd,
-            Cmd::New | Cmd::Open | Cmd::OpenRecent(_) | Cmd::ClearRecent | Cmd::ToggleAutosave | Cmd::Quit | Cmd::Shortcuts | Cmd::About
+            Cmd::New | Cmd::Open | Cmd::OpenRecent(_) | Cmd::ClearRecent | Cmd::ToggleAutosave | Cmd::Quit | Cmd::Shortcuts | Cmd::Agents | Cmd::About
         );
         if needs_project && !self.open {
             return;
@@ -184,6 +184,7 @@ impl StoryApp {
             Cmd::TogglePanels => self.show_panels = !self.show_panels,
             Cmd::ToggleShots => self.show_shots = !self.show_shots,
             Cmd::Shortcuts => self.dialogs.push(Dialog::Shortcuts),
+            Cmd::Agents => self.agents_dialog(),
             Cmd::About => self.dialogs.push(Dialog::About),
         }
         ctx.request_repaint();
@@ -710,12 +711,4 @@ impl StoryApp {
             self.touch();
         }
     }
-}
-
-/// Recadre et place l'image pour couvrir exactement `f`.
-pub fn cover(i: &mut ImageBody, f: Rect) {
-    let k = (f.width() / i.w).max(f.height() / i.h);
-    let (cw, ch) = (f.width() / k, f.height() / k);
-    i.crop = Rect::from_center_size((i.w / 2.0, i.h / 2.0), (cw, ch));
-    i.m = Affine::translate((f.x0 - i.crop.x0 * k, f.y0 - i.crop.y0 * k)) * Affine::scale(k);
 }

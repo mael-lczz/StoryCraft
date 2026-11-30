@@ -5,6 +5,7 @@ edition.workspace = true
 license.workspace = true
 
 [dependencies]
+storycraft-mcp.workspace = true
 storycraft-ui.workspace = true
 eframe.workspace = true
 egui.workspace = true

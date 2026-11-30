@@ -653,3 +653,13 @@ pub fn polygon_path(r: Rect, sides: usize) -> Vec<SubPath> {
         .collect();
     vec![SubPath { anchors, closed: true }]
 }
+
+// --- Images --------------------------------------------------------------------------------------
+
+/// Recadre et place l'image pour couvrir exactement `f`.
+pub fn cover(i: &mut ImageBody, f: Rect) {
+    let k = (f.width() / i.w).max(f.height() / i.h);
+    let (cw, ch) = (f.width() / k, f.height() / k);
+    i.crop = Rect::from_center_size((i.w / 2.0, i.h / 2.0), (cw, ch));
+    i.m = Affine::translate((f.x0 - i.crop.x0 * k, f.y0 - i.crop.y0 * k)) * Affine::scale(k);
+}

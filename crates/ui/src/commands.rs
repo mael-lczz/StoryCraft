@@ -63,6 +63,7 @@ pub enum Cmd {
     TogglePanels,
     ToggleShots,
     Shortcuts,
+    Agents,
     About,
 }
 
@@ -208,6 +209,7 @@ pub fn label(cmd: &Cmd) -> &'static str {
         Cmd::TogglePanels => "Panneaux",
         Cmd::ToggleShots => "Liste des plans",
         Cmd::Shortcuts => "Raccourcis clavier",
+        Cmd::Agents => "Agents IA…",
         Cmd::About => "À propos de StoryCraft",
     }
 }
@@ -346,6 +348,6 @@ pub fn menus(st: &MenuState) -> Vec<(&'static str, Vec<Entry>)> {
                 chk(Cmd::TogglePanels, st.panels),
             ],
         ),
-        ("Aide", vec![i(Cmd::Shortcuts), i(Cmd::About)]),
+        ("Aide", vec![i(Cmd::Agents), Sep, i(Cmd::Shortcuts), i(Cmd::About)]),
     ]
 }

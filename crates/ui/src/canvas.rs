@@ -1271,7 +1271,7 @@ impl StoryApp {
 
     // --- Saisie directe ---------------------------------------------------------------------------------------
 
-    fn slot_text(&self, slot: &Slot) -> String {
+    pub fn slot_text(&self, slot: &Slot) -> String {
         match slot {
             Slot::Title => self.project.title.clone(),
             Slot::Num(id) => self.project.shot_index(*id).map(|i| self.project.shot_number(i)).unwrap_or_default(),

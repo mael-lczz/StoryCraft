@@ -10,9 +10,10 @@ license = "PolyForm-Noncommercial-1.0.0"
 
 [workspace.dependencies]
 storycraft-core = { path = "crates/core" }
+storycraft-mcp = { path = "crates/mcp" }
 storycraft-ui = { path = "crates/ui" }
 serde = { version = "1", features = ["derive"] }
-serde_json = { version = "1", features = ["float_roundtrip"] }
+serde_json = { version = "1", features = ["float_roundtrip", "preserve_order"] }
 kurbo = { version = "0.13", features = ["serde"] }
 resvg = { version = "0.50", default-features = false, features = ["raster-images"] }
 tiny-skia = "0.12"
@@ -28,6 +29,8 @@ rfd = "0.18"
 muda = { version = "0.22", default-features = false }
 arboard = { version = "3", default-features = false }
 dirs = "6"
+toml_edit = "0.25"
+getrandom = "0.4"
 
 [profile.dev]
 opt-level = 1

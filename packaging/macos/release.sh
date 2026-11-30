@@ -1,5 +1,5 @@
 #!/bin/bash
-# Fabrique dist/StoryCraft-<version>.dmg (Apple Silicon), sans chemins personnels dans l'exécutable.
+# Fabrique dist/StoryCraft-<version>.zip (Apple Silicon), sans chemins personnels dans l'exécutable.
 set -euo pipefail
 cd "$(dirname "$0")/../.."
 
@@ -24,11 +24,7 @@ fi
 codesign --force --deep -s - "$app"
 codesign --verify --deep --strict "$app"
 
-stage=$(mktemp -d)
-trap 'rm -rf "$stage"' EXIT
-ditto "$app" "$stage/StoryCraft.app"
-ln -s /Applications "$stage/Applications"
-cp LICENSE "$stage/LICENSE.txt"
-dmg="dist/StoryCraft-$version.dmg"
-hdiutil create -quiet -ov -volname "StoryCraft $version" -srcfolder "$stage" -format UDZO "$dmg"
-shasum -a 256 "$dmg"
+zip="dist/StoryCraft-$version.zip"
+rm -f "$zip"
+ditto -c -k --norsrc --noextattr --keepParent "$app" "$zip"
+shasum -a 256 "$zip"

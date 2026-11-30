@@ -33,9 +33,18 @@ Version 0.1.0. Projet indépendant, dans les conventions de la suite ArtCraft, n
 - Projets `.storycraft`, sauvegarde automatique, récupération, projets récents.
 - Export PDF vectoriel, fidèle à l'aperçu.
 
+### Agents IA
+- Serveur MCP intégré : un agent IA crée, dessine et exporte un storyboard dans l'app ouverte, en direct. Voir [Agents IA (MCP)](#agents-ia-mcp).
+
+## Installation (macOS)
+
+Téléchargez `StoryCraft-<version>.zip` depuis la **[dernière version](https://github.com/mael-lczz/StoryCraft/releases/latest)**, ouvrez-le, puis déplacez **StoryCraft** dans le dossier **Applications**. Il faut un Mac à puce Apple (M1 ou plus récent) et macOS 11 ou plus récent.
+
+L'app n'est pas notariée par Apple. Si macOS la bloque au premier lancement, autorisez-la dans Réglages Système › Confidentialité et sécurité (« Ouvrir quand même »).
+
 ## Compiler et lancer
 
-Le dépôt ne contient que le code source. Il faut Rust 1.95 ou plus récent ([rustup.rs](https://rustup.rs)) et, sur macOS, les outils Xcode.
+Il faut Rust 1.95 ou plus récent ([rustup.rs](https://rustup.rs)) et, sur macOS, les outils Xcode.
 
 ```bash
 git clone https://github.com/mael-lczz/StoryCraft.git
@@ -49,7 +58,7 @@ Pour fabriquer `dist/StoryCraft.app` avec son icône (macOS) :
 cargo xtask bundle
 ```
 
-L'app est signée localement (ad hoc) et n'est pas notariée par Apple. Sur un autre Mac, si elle est bloquée au premier lancement, l'autoriser dans Réglages Système › Confidentialité et sécurité (« Ouvrir quand même »). `packaging/macos/release.sh` fabrique l'app et son DMG, sans noms de dossiers locaux dans l'exécutable. Sous Windows et Linux, `cargo build --release` produit l'exécutable `target/release/storycraft`.
+L'app est signée localement (ad hoc). `packaging/macos/release.sh` fabrique l'app et le zip publié dans les versions, sans noms de dossiers locaux dans l'exécutable. Sous Windows et Linux, `cargo build --release` produit l'exécutable `target/release/storycraft`.
 
 ## Tester
 
@@ -71,6 +80,60 @@ La seconde commande exporte une soixantaine de PDF (portrait, paysage, tous les 
 - **Mise en page** : onglets Page et Champs.
 - **Images** : icône de la barre d'outils, ou glisser un fichier depuis le Finder sur une case.
 
+## Agents IA (MCP)
+
+StoryCraft contient un serveur MCP. Claude, Claude Code, Codex, Cursor, VS Code, Windsurf, Gemini CLI ou LM Studio peuvent créer et dessiner un storyboard dans l'app ouverte, sous vos yeux. L'app s'ouvre seule au premier appel.
+
+### Connecter un agent
+
+1. Déplacez StoryCraft dans Applications et ouvrez-la : les agents retiennent l'emplacement de l'app.
+2. Au premier lancement, l'app détecte les agents installés. Cliquez sur « Connecter ». La fenêtre reste disponible dans « Aide › Agents IA… ».
+3. Redémarrez l'agent et demandez-lui, par exemple, « Fais-moi un storyboard de 6 plans dans StoryCraft ».
+
+Pour un autre agent, « Copier la configuration » dans cette fenêtre donne le texte à coller dans ses réglages MCP :
+
+```json
+{
+  "mcpServers": {
+    "storycraft": {
+      "command": "/Applications/StoryCraft.app/Contents/MacOS/StoryCraft",
+      "args": ["mcp"]
+    }
+  }
+}
+```
+
+### Ce que l'agent peut faire
+
+| Domaine | Outils |
+|---|---|
+| Projet | `get_project`, `new_project`, `open_project`, `save_project`, `export_pdf` |
+| Mise en page et champs | `list_templates`, `set_layout`, `set_fields` |
+| Plans | `get_shot`, `add_shots`, `update_shots`, `move_shot`, `duplicate_shot`, `delete_shots` |
+| Dessin | `list_presets`, `draw`, `update_items`, `delete_items` |
+| Contrôle | `render` (PNG d'un plan ou d'une page), `undo` |
+
+### Sécurité
+
+- Rien n'est écrit dans les réglages d'un agent sans votre accord (la fenêtre ou la commande ci-dessous), sauf pour mettre à jour l'entrée de StoryCraft si vous déplacez l'app. Le reste du fichier est conservé.
+- Chaque modification de l'agent dans le projet ouvert s'annule avec ⌘Z.
+- Par défaut, les outils refusent de remplacer un fichier existant ou un projet modifié et jamais enregistré.
+- Le canal entre l'agent et l'app est local (`127.0.0.1`) et protégé par un jeton. StoryCraft n'envoie rien sur le réseau, mais un agent connecté lit le projet ouvert et peut le transmettre à son service d'IA.
+
+### En ligne de commande
+
+```bash
+/Applications/StoryCraft.app/Contents/MacOS/StoryCraft mcp installer
+```
+
+| Commande | Effet |
+|---|---|
+| `mcp` | Lance le serveur (c'est ce que les agents exécutent) |
+| `mcp installer` | Connecte tous les agents détectés |
+| `mcp retirer` | Les déconnecte |
+| `mcp etat` | Affiche les agents connus et leur état |
+| `mcp --sans-fenetre` | Lance le serveur sans ouvrir l'app |
+
 ## Où sont les fichiers
 
 | Quoi | Où |
@@ -85,6 +148,7 @@ La sauvegarde automatique écrit dans le fichier du projet quatre secondes aprè
 | Dossier | Rôle |
 |---|---|
 | `crates/core` | Modèle, mise en page, presets, PDF, fichiers. Une même liste d'affichage sert à l'aperçu (`raster.rs`, tiny-skia) et au PDF (`pdf.rs`, krilla) |
+| `crates/mcp` | Serveur MCP, canal avec l'app, connexion aux agents |
 | `crates/ui` | Interface egui et tests de bout en bout |
 | `apps/storycraft` | Lanceur |
 | `xtask` | Icônes et bundle macOS |
