@@ -6,6 +6,7 @@
 use crate::tools::{self, Content, Reply};
 use base64::Engine;
 use serde_json::{Value, json};
+use storycraft_core::{tf, tr};
 use std::io::{BufRead, Write};
 
 const VERSIONS: [&str; 4] = ["2025-06-18", "2025-11-25", "2025-03-26", "2024-11-05"];
@@ -16,12 +17,14 @@ const INVALID_PARAMS: i64 = -32602;
 /// Une image jointe en base64 doit tenir dans une ligne.
 pub const MAX_LINE: usize = 96 << 20;
 
-const INSTRUCTIONS: &str = "StoryCraft est une app de bureau de storyboard : des plans (cases dessinées et champs) rangés sur des pages A4, exportables en PDF. \
+fn instructions() -> &'static str {
+    tr("StoryCraft est une app de bureau de storyboard : des plans (cases dessinées et champs) rangés sur des pages A4, exportables en PDF, en images ou en liste de plans CSV. \
 Les outils agissent en direct dans l'app, sous les yeux de l'utilisateur ; elle s'ouvre au premier appel. \
-Démarche conseillée : get_project ou new_project ; add_shots avec tous les plans d'un coup (durée, champs) ; list_presets puis draw pour composer chaque case avec des personnages, flèches et décors ; render pour vérifier le résultat ; save_project et export_pdf si l'utilisateur le demande. \
+Démarche conseillée : get_project ou new_project ; add_shots avec tous les plans d'un coup (durée, champs, séquence) ; list_presets puis draw pour composer chaque case avec des personnages, flèches et décors ; render pour vérifier le résultat ; save_project et export_pdf si l'utilisateur le demande. \
 Dans une case, x va de 0 à 1600 vers la droite et y de 0 à frame_height (donné par get_project, 900 en 16:9) vers le bas. \
 Un plan se désigne par shot_id (stable), pas par son numéro affiché. \
-Le projet peut contenir du travail de l'utilisateur : ne supprime et n'écrase que ce qui est demandé.";
+Le projet peut contenir du travail de l'utilisateur : ne supprime et n'écrase que ce qui est demandé.")
+}
 
 /// Exécute un appel d'outil.
 pub type Caller = Box<dyn FnMut(&str, &Value) -> Result<Reply, String>>;
@@ -60,7 +63,7 @@ pub fn read_line(r: &mut impl BufRead, buf: &mut Vec<u8>) -> std::io::Result<boo
 
 /// Exécute `f` ; une panique (donc un bug) devient une erreur, le programme continue.
 pub fn guard<T>(f: impl FnOnce() -> Result<T, String>) -> Result<T, String> {
-    std::panic::catch_unwind(std::panic::AssertUnwindSafe(f)).unwrap_or_else(|_| Err("erreur interne de StoryCraft".into()))
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(f)).unwrap_or_else(|_| Err(tr("erreur interne de StoryCraft").into()))
 }
 
 impl Server {
@@ -75,7 +78,7 @@ impl Server {
                 continue;
             }
             let reply = if buf.len() > MAX_LINE {
-                Some(error(Value::Null, INVALID_REQUEST, "message trop long"))
+                Some(error(Value::Null, INVALID_REQUEST, tr("message trop long")))
             } else {
                 match serde_json::from_slice(&buf) {
                     Ok(v) => self.message(v),
@@ -93,7 +96,7 @@ impl Server {
     /// Les lots ne font plus partie du protocole, mais d'anciens clients en envoient.
     pub fn message(&mut self, v: Value) -> Option<Value> {
         match v {
-            Value::Array(list) if list.is_empty() || list.len() > 64 => Some(error(Value::Null, INVALID_REQUEST, "lot vide ou trop long")),
+            Value::Array(list) if list.is_empty() || list.len() > 64 => Some(error(Value::Null, INVALID_REQUEST, tr("lot vide ou trop long"))),
             Value::Array(list) => {
                 let out: Vec<Value> = list.into_iter().filter_map(|m| self.handle(m)).collect();
                 (!out.is_empty()).then_some(Value::Array(out))
@@ -103,19 +106,19 @@ impl Server {
     }
 
     fn handle(&mut self, msg: Value) -> Option<Value> {
-        let Some(o) = msg.as_object() else { return Some(error(Value::Null, INVALID_REQUEST, "objet attendu")) };
+        let Some(o) = msg.as_object() else { return Some(error(Value::Null, INVALID_REQUEST, tr("objet attendu"))) };
         let id = o.get("id").cloned();
         let Some(method) = o.get("method").and_then(Value::as_str) else {
             // Réponse à une requête du serveur (il n'en envoie pas).
             if o.contains_key("result") || o.contains_key("error") {
                 return None;
             }
-            return Some(error(id.unwrap_or(Value::Null), INVALID_REQUEST, "« method » manquant"));
+            return Some(error(id.unwrap_or(Value::Null), INVALID_REQUEST, tr("« method » manquant")));
         };
         // Notification : rien à faire, rien à répondre.
         let id = id?;
         if o.get("jsonrpc").and_then(Value::as_str) != Some("2.0") || !(id.is_string() || id.is_number()) {
-            return Some(error(Value::Null, INVALID_REQUEST, "requête JSON-RPC 2.0 attendue"));
+            return Some(error(Value::Null, INVALID_REQUEST, tr("requête JSON-RPC 2.0 attendue")));
         }
         let params = o.get("params").unwrap_or(&Value::Null);
         Some(match self.request(method, params) {
@@ -133,28 +136,28 @@ impl Server {
                     "protocolVersion": version,
                     "capabilities": {"tools": {}},
                     "serverInfo": {"name": "storycraft", "title": "StoryCraft", "version": env!("CARGO_PKG_VERSION")},
-                    "instructions": INSTRUCTIONS,
+                    "instructions": instructions(),
                 }))
             }
             "ping" => Ok(json!({})),
             "tools/list" => Ok(json!({"tools": tools::definitions()})),
             "tools/call" => {
-                let name = params["name"].as_str().ok_or((INVALID_PARAMS, "« name » manquant".to_string()))?;
+                let name = params["name"].as_str().ok_or((INVALID_PARAMS, tr("« name » manquant").to_string()))?;
                 let defs = tools::definitions();
                 if !defs.as_array().is_some_and(|d| d.iter().any(|t| t["name"] == name)) {
-                    return Err((INVALID_PARAMS, format!("outil inconnu : {name}")));
+                    return Err((INVALID_PARAMS, tf!("Outil inconnu : {nom}", nom = name)));
                 }
                 let args = match &params["arguments"] {
                     Value::Null => json!({}),
                     v @ Value::Object(_) => v.clone(),
-                    _ => return Err((INVALID_PARAMS, "« arguments » doit être un objet".into())),
+                    _ => return Err((INVALID_PARAMS, tr("« arguments » doit être un objet").into())),
                 };
                 Ok(match guard(|| (self.call)(name, &args)) {
                     Ok(reply) => json!({"content": reply.iter().map(content).collect::<Vec<_>>(), "isError": false}),
                     Err(e) => json!({"content": [{"type": "text", "text": e}], "isError": true}),
                 })
             }
-            _ => Err((METHOD_NOT_FOUND, format!("méthode inconnue : {method}"))),
+            _ => Err((METHOD_NOT_FOUND, tf!("méthode inconnue : {nom}", nom = method))),
         }
     }
 }

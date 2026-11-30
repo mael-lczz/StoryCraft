@@ -27,6 +27,8 @@ pub const WARN: Color32 = c(0xf0, 0xa3, 0x30);
 pub const BAD: Color32 = c(0xe3, 0x48, 0x50);
 /// Sélection sur la page : le bleu des poignées de VectorCraft.
 pub const HANDLE: Color32 = c(0x4f, 0x80, 0xff);
+/// Repères de magnétisme.
+pub const GUIDE: Color32 = c(0xf0, 0x2f, 0xa8);
 
 pub const SEMIBOLD: &str = "semibold";
 

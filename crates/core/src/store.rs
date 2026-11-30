@@ -1,8 +1,10 @@
 //! Fichiers : projets `.storycraft`, modèles, presets personnels, réglages, récupération.
 
 use crate::assets::Assets;
+use crate::i18n::{self, Lang};
 use crate::model::*;
-use crate::node::{Kind, Node};
+use crate::node::{Kind, Node, Style};
+use crate::{tf, tr};
 use base64::Engine;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
@@ -19,7 +21,7 @@ const MAX_ASSET: u64 = 256 << 20;
 
 /// Conteneur zip : `project.json` et `images/<clé>.(png|jpg)`.
 pub fn encode(p: &Project, assets: &Assets) -> Result<Vec<u8>, String> {
-    let err = |e: zip::result::ZipError| format!("Écriture impossible : {e}");
+    let err = |e: zip::result::ZipError| tf!("Écriture impossible : {e}", e = e);
     let fixed = finite(p);
     let p = fixed.as_ref().unwrap_or(p);
     let mut z = zip::ZipWriter::new(Cursor::new(Vec::new()));
@@ -80,13 +82,13 @@ fn finite(p: &Project) -> Option<Project> {
 }
 
 pub fn decode(data: &[u8]) -> Result<(Project, Assets), String> {
-    let bad = "Ce fichier n'est pas un projet StoryCraft valide.";
+    let bad = tr("Ce fichier n'est pas un projet StoryCraft valide.");
     let mut z = zip::ZipArchive::new(Cursor::new(data)).map_err(|_| bad.to_string())?;
     let mut json = Vec::new();
     z.by_name(MANIFEST).map_err(|_| bad.to_string())?.take(MAX_JSON).read_to_end(&mut json).map_err(|e| e.to_string())?;
     let version = serde_json::from_slice::<serde_json::Value>(&json).map_err(|e| format!("{bad} ({e})"))?["format"].as_u64().unwrap_or(0);
     if version > FORMAT_VERSION as u64 {
-        return Err("Ce projet vient d'une version plus récente de StoryCraft.".into());
+        return Err(tr("Ce projet vient d'une version plus récente de StoryCraft.").into());
     }
     let mut p: Project = serde_json::from_slice(&json).map_err(|e| format!("{bad} ({e})"))?;
     sanitize(&mut p);
@@ -111,7 +113,8 @@ fn sanitize(p: &mut Project) {
     if !(r.w > 0.0 && r.h > 0.0 && (r.w / r.h).is_finite()) {
         p.setup.ratio = Ratio::PRESETS[0];
     }
-    let mut max = 0;
+    p.format = FORMAT_VERSION;
+    let mut max = p.sequences.iter().map(|s| s.id).max().unwrap_or(0);
     for s in &p.shots {
         max = max.max(s.id);
         for n in &s.items {
@@ -119,16 +122,20 @@ fn sanitize(p: &mut Project) {
         }
     }
     p.next_id = p.next_id.max(max + 1);
+    p.fix_sequences();
 }
 
 /// Écriture atomique : fichier temporaire voisin puis renommage.
 pub fn write_atomic(path: &Path, data: &[u8]) -> Result<(), String> {
-    let err = |e: std::io::Error| format!("Écriture de « {} » impossible : {e}", path.display());
+    let err = |e: std::io::Error| tf!("Écriture de « {f} » impossible : {e}", f = path.display(), e = e);
     if let Some(dir) = path.parent() {
         std::fs::create_dir_all(dir).map_err(err)?;
     }
     let name = path.file_name().unwrap_or_default().to_string_lossy();
-    let tmp = path.with_file_name(format!(".{name}.{}.tmp", std::process::id()));
+    // Deux écritures simultanées du même fichier ne partagent pas leur fichier temporaire.
+    static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let n = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let tmp = path.with_file_name(format!(".{name}.{}-{n}.tmp", std::process::id()));
     let res = (|| {
         let mut f = std::fs::File::create(&tmp)?;
         f.write_all(data)?;
@@ -146,7 +153,7 @@ pub fn save(path: &Path, p: &Project, assets: &Assets) -> Result<(), String> {
 }
 
 pub fn load(path: &Path) -> Result<(Project, Assets), String> {
-    decode(&std::fs::read(path).map_err(|e| format!("Lecture de « {} » impossible : {e}", path.display()))?)
+    decode(&std::fs::read(path).map_err(|e| tf!("Lecture de « {f} » impossible : {e}", f = path.display(), e = e))?)
 }
 
 // --- Dossier de données --------------------------------------------------------------------------
@@ -175,11 +182,37 @@ pub struct Settings {
     pub last_dir: Option<PathBuf>,
     /// La connexion aux agents IA a déjà été proposée.
     pub agents_asked: bool,
+    /// Langue de l'interface ; `None` : celle du système.
+    pub lang: Option<Lang>,
+    /// Langue des nouveaux projets ; `None` : celle de l'interface.
+    pub project_lang: Option<Lang>,
+    /// Magnétisme.
+    pub snap: bool,
+    /// Modèle proposé pour un nouveau projet (`Template::id`).
+    pub template: String,
+    /// Style et corps de texte au lancement.
+    pub style: Style,
+    pub text_size: f64,
+    /// Suggestions des champs d'origine des nouveaux projets, par langue puis par champ.
+    pub suggestions: BTreeMap<String, BTreeMap<String, Vec<String>>>,
 }
 
 impl Default for Settings {
     fn default() -> Self {
-        Settings { recent: Vec::new(), autosave: true, scale_strokes: true, last_dir: None, agents_asked: false }
+        Settings {
+            recent: Vec::new(),
+            autosave: true,
+            scale_strokes: true,
+            last_dir: None,
+            agents_asked: false,
+            lang: None,
+            project_lang: None,
+            snap: true,
+            template: String::new(),
+            style: Style::default(),
+            text_size: 60.0,
+            suggestions: BTreeMap::new(),
+        }
     }
 }
 
@@ -189,6 +222,32 @@ impl Settings {
     }
     pub fn save(&self) -> Result<(), String> {
         write_json(&data_dir().join("settings.json"), self)
+    }
+    /// Langue de l'interface.
+    pub fn ui_lang(&self) -> Lang {
+        // Les tests imposent la langue par l'environnement.
+        let forced = std::env::var("STORYCRAFT_LANG").ok().and_then(|c| Lang::from_code(&c));
+        forced.or(self.lang).unwrap_or_else(Lang::system)
+    }
+    /// Langue des nouveaux projets.
+    pub fn new_lang(&self) -> Lang {
+        self.project_lang.unwrap_or_else(i18n::ui)
+    }
+    /// Réglages d'un nouveau projet de langue `lang` : champs traduits, suggestions personnelles.
+    pub fn setup(&self, t: &Template, lang: Lang) -> Setup {
+        let mut s = t.setup.clone();
+        s.translate(t.lang, lang);
+        if t.builtin()
+            && let Some(mine) = self.suggestions.get(lang.code())
+        {
+            for f in &mut s.fields {
+                if let Some(o) = mine.get(&f.id) {
+                    f.options = o.clone();
+                    f.kind = if o.is_empty() { FieldKind::Text } else { FieldKind::List };
+                }
+            }
+        }
+        s
     }
     pub fn push_recent(&mut self, p: &Path) {
         self.recent.retain(|r| r != p);
@@ -200,7 +259,7 @@ impl Settings {
 fn file_stem(name: &str) -> String {
     let s: String = name.chars().map(|c| if c.is_alphanumeric() || c == '-' || c == ' ' { c } else { '_' }).collect();
     let s: String = s.trim().chars().take(60).collect::<String>().trim_end().to_string();
-    if s.is_empty() { "sans-nom".into() } else { s }
+    if s.is_empty() { tr("sans-nom").into() } else { s }
 }
 
 fn list_json<T: serde::de::DeserializeOwned>(dir: &Path) -> Vec<(PathBuf, T)> {
@@ -216,13 +275,29 @@ fn list_json<T: serde::de::DeserializeOwned>(dir: &Path) -> Vec<(PathBuf, T)> {
 pub struct Template {
     pub name: String,
     pub setup: Setup,
+    /// Langue des champs.
+    #[serde(default)]
+    pub lang: Lang,
+    /// Désignation stable, quelle que soit la langue : « 2-16:9-portrait », « user:<nom> ».
+    #[serde(skip)]
+    pub id: String,
+}
+
+impl Template {
+    pub fn builtin(&self) -> bool {
+        !self.id.starts_with("user:")
+    }
 }
 
 pub fn templates_dir() -> PathBuf {
     data_dir().join("modeles")
 }
 pub fn templates() -> Vec<(PathBuf, Template)> {
-    list_json(&templates_dir())
+    let mut v: Vec<(PathBuf, Template)> = list_json(&templates_dir());
+    for (_, t) in &mut v {
+        t.id = format!("user:{}", t.name);
+    }
+    v
 }
 pub fn save_template(t: &Template) -> Result<PathBuf, String> {
     let path = templates_dir().join(format!("{}.json", file_stem(&t.name)));
@@ -230,7 +305,8 @@ pub fn save_template(t: &Template) -> Result<PathBuf, String> {
     Ok(path)
 }
 
-pub fn builtin_templates() -> Vec<Template> {
+/// Modèles fournis, nommés dans la langue `lang` ; leurs champs sont en français, la langue des clés.
+pub fn builtin_templates_in(lang: Lang) -> Vec<Template> {
     let d = Setup::default;
     let hide = |mut s: Setup, keep: &[&str]| {
         for f in &mut s.fields {
@@ -238,24 +314,33 @@ pub fn builtin_templates() -> Vec<Template> {
         }
         s
     };
-    let t = |name: &str, setup| Template { name: name.into(), setup };
+    let t = |id: &str, name: &str, setup| Template { name: name.into(), setup, lang: Lang::FR, id: id.into() };
     // À 6 cases, les champs essentiels seulement : l'image reste grande.
     let six = ["action", "texte", "voix", "sfx", "valeur", "mouvement"];
     let vertical = Ratio::PRESETS[1];
     vec![
-        t("2 cases 16:9, page\u{a0}portrait", d()),
-        t("4 cases 16:9, page\u{a0}paysage", Setup { orientation: Orientation::Landscape, per_page: 4, ..d() }),
-        t("6 cases 16:9, page\u{a0}portrait", hide(Setup { per_page: 6, ..d() }, &six)),
-        t("6 cases 16:9, page\u{a0}paysage", hide(Setup { orientation: Orientation::Landscape, per_page: 6, ..d() }, &six)),
+        t("2-16:9-portrait", lang.tr("2 cases 16:9, page\u{a0}portrait"), d()),
+        t("4-16:9-landscape", lang.tr("4 cases 16:9, page\u{a0}paysage"), Setup { orientation: Orientation::Landscape, per_page: 4, ..d() }),
+        t("6-16:9-portrait", lang.tr("6 cases 16:9, page\u{a0}portrait"), hide(Setup { per_page: 6, ..d() }, &six)),
+        t("6-16:9-landscape", lang.tr("6 cases 16:9, page\u{a0}paysage"), hide(Setup { orientation: Orientation::Landscape, per_page: 6, ..d() }, &six)),
         t(
-            "9 cases 16:9, page\u{a0}paysage",
+            "9-16:9-landscape",
+            lang.tr("9 cases 16:9, page\u{a0}paysage"),
             hide(Setup { orientation: Orientation::Landscape, per_page: 9, ..d() }, &["action", "texte", "valeur", "mouvement"]),
         ),
-        t("2 cases 9:16, page\u{a0}portrait", Setup { ratio: vertical, ..d() }),
-        t("4 cases 9:16, page\u{a0}portrait", Setup { ratio: vertical, per_page: 4, ..d() }),
-        t("6 cases 9:16, page\u{a0}portrait", hide(Setup { ratio: vertical, per_page: 6, ..d() }, &six)),
-        t("4 cases 2.39:1, page\u{a0}paysage", Setup { ratio: Ratio::PRESETS[5], per_page: 4, orientation: Orientation::Landscape, ..d() }),
+        t("2-9:16-portrait", lang.tr("2 cases 9:16, page\u{a0}portrait"), Setup { ratio: vertical, ..d() }),
+        t("4-9:16-portrait", lang.tr("4 cases 9:16, page\u{a0}portrait"), Setup { ratio: vertical, per_page: 4, ..d() }),
+        t("6-9:16-portrait", lang.tr("6 cases 9:16, page\u{a0}portrait"), hide(Setup { ratio: vertical, per_page: 6, ..d() }, &six)),
+        t(
+            "4-2.39:1-landscape",
+            lang.tr("4 cases 2.39:1, page\u{a0}paysage"),
+            Setup { ratio: Ratio::PRESETS[5], per_page: 4, orientation: Orientation::Landscape, ..d() },
+        ),
     ]
+}
+
+pub fn builtin_templates() -> Vec<Template> {
+    builtin_templates_in(i18n::ui())
 }
 
 // --- Presets personnels --------------------------------------------------------------------------

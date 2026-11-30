@@ -1,6 +1,7 @@
 //! macOS : barre de menus native et fichiers ouverts depuis le Finder.
 
-use crate::commands::{self, Cmd, Entry, MenuState};
+use crate::commands::{self, Cmd, Entry, MenuState, Top};
+use storycraft_core::tr;
 use egui::{Context, Key};
 use muda::accelerator::{Accelerator, Code, Modifiers};
 use muda::{CheckMenuItem, Menu, MenuEvent, MenuItem, PredefinedMenuItem, Submenu};
@@ -33,7 +34,7 @@ fn accel(cmd: &Cmd) -> Option<Accelerator> {
     let code = match s.logical_key {
         A => Code::KeyA, C => Code::KeyC, D => Code::KeyD, E => Code::KeyE, G => Code::KeyG, H => Code::KeyH, N => Code::KeyN,
         O => Code::KeyO, P => Code::KeyP, Q => Code::KeyQ, R => Code::KeyR, S => Code::KeyS, V => Code::KeyV, W => Code::KeyW,
-        X => Code::KeyX, Z => Code::KeyZ, Num0 => Code::Digit0, Num1 => Code::Digit1, Plus => Code::Equal, Minus => Code::Minus,
+        X => Code::KeyX, Z => Code::KeyZ, Num0 => Code::Digit0, Num1 => Code::Digit1, M => Code::KeyM, Comma => Code::Comma, Plus => Code::Equal, Minus => Code::Minus,
         ArrowUp => Code::ArrowUp, ArrowDown => Code::ArrowDown,
         _ => return None,
     };
@@ -66,14 +67,17 @@ impl NativeMenu {
         let app = Submenu::new("StoryCraft", true);
         let about = self.item(commands::label(&Cmd::About), Cmd::About);
         let quit = self.item(commands::label(&Cmd::Quit), Cmd::Quit);
+        let settings = self.item(commands::label(&Cmd::Settings), Cmd::Settings);
         let _ = app.append(&about);
+        let _ = app.append(&PredefinedMenuItem::separator());
+        let _ = app.append(&settings);
         for i in [
             PredefinedMenuItem::separator(),
-            PredefinedMenuItem::services(Some("Services")),
+            PredefinedMenuItem::services(Some(tr("Services"))),
             PredefinedMenuItem::separator(),
-            PredefinedMenuItem::hide(Some("Masquer StoryCraft")),
-            PredefinedMenuItem::hide_others(Some("Masquer les autres")),
-            PredefinedMenuItem::show_all(Some("Tout afficher")),
+            PredefinedMenuItem::hide(Some(tr("Masquer StoryCraft"))),
+            PredefinedMenuItem::hide_others(Some(tr("Masquer les autres"))),
+            PredefinedMenuItem::show_all(Some(tr("Tout afficher"))),
             PredefinedMenuItem::separator(),
         ] {
             let _ = app.append(&i);
@@ -81,11 +85,11 @@ impl NativeMenu {
         let _ = app.append(&quit);
         let _ = menu.append(&app);
         let mut window = None;
-        for (title, entries) in commands::menus(st) {
-            if title == "Aide" {
-                let w = Submenu::new("Fenêtre", true);
-                let _ = w.append(&PredefinedMenuItem::minimize(Some("Placer dans le Dock")));
-                let _ = w.append(&PredefinedMenuItem::fullscreen(Some("Plein écran")));
+        for (top, title, entries) in commands::menus(st) {
+            if top == Top::Help {
+                let w = Submenu::new(tr("Fenêtre"), true);
+                let _ = w.append(&PredefinedMenuItem::minimize(Some(tr("Placer dans le Dock"))));
+                let _ = w.append(&PredefinedMenuItem::fullscreen(Some(tr("Plein écran"))));
                 let _ = menu.append(&w);
                 window = Some(w);
             }

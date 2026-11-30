@@ -16,3 +16,4 @@ zip.workspace = true
 base64.workspace = true
 dirs.workspace = true
 unicode-normalization = "0.1"
+sys-locale = "0.3"

@@ -5,6 +5,10 @@ use std::path::PathBuf;
 use storycraft_mcp::{Server, Session, tools};
 
 fn server() -> Server {
+    // Réglages et bibliothèques de l'utilisateur hors de portée.
+    static HOME: std::sync::Once = std::sync::Once::new();
+    // SAFETY: fait une seule fois, avant toute lecture de la variable par les tests.
+    HOME.call_once(|| unsafe { std::env::set_var("STORYCRAFT_HOME", std::env::temp_dir().join(format!("storycraft-mcp-home-{}", std::process::id()))) });
     let mut s = Session::default();
     Server::new(Box::new(move |n: &str, a: &Value| tools::call(&mut s, n, a)))
 }
@@ -228,4 +232,61 @@ fn tiny_png(w: u32, h: u32) -> Vec<u8> {
     let mut p = tiny_skia::Pixmap::new(w, h).unwrap();
     p.fill(tiny_skia::Color::from_rgba8(80, 120, 200, 255));
     p.encode_png().unwrap()
+}
+
+#[test]
+fn sequences_et_exports() {
+    let mut s = server();
+    call(&mut s, "new_project", json!({"title": "Film", "shots": [
+        {"sequence": "Cuisine", "duration": "2"}, {"duration": "3"}, {"sequence": "Rue", "duration": "4"}, {"sequence": "cuisine"},
+    ]}));
+    let p = call(&mut s, "get_project", json!({}));
+    let numbers = |p: &Value| p["shots"].as_array().unwrap().iter().map(|s| s["number"].as_str().unwrap().to_string()).collect::<Vec<_>>();
+    assert_eq!(numbers(&p), ["1A", "1B", "1C", "2A"], "un plan rejoint sa séquence");
+    assert_eq!((p["sequences"][0]["name"].as_str(), p["sequences"][0]["duration"].as_str()), (Some("Cuisine"), Some("5 s")));
+    let ids: Vec<u64> = p["shots"].as_array().unwrap().iter().map(|s| s["shot_id"].as_u64().unwrap()).collect();
+    assert!(try_call(&mut s, "set_sequences", json!({"sequences": [{"name": "x", "shot_ids": [ids[0], ids[2]]}]})).unwrap_err().contains("se suivre"));
+    assert!(try_call(&mut s, "set_sequences", json!({"sequences": [{"shot_ids": [ids[0]]}, {"shot_ids": [ids[0]]}]})).is_err());
+    let r = call(&mut s, "set_sequences", json!({"sequences": [{"name": "A", "shot_ids": [ids[2], ids[1]]}]}));
+    assert_eq!(numbers(&r), ["1", "1A", "1B", "2"]);
+    call(&mut s, "update_shots", json!({"shots": [{"shot_id": ids[1], "sequence": ""}]}));
+    assert_eq!(call(&mut s, "get_project", json!({}))["sequences"][0]["shot_ids"], json!([ids[2]]));
+
+    let d = dir("exports");
+    let r = call(&mut s, "export_images", json!({"folder": d, "format": "jpg", "width": 320, "shot_ids": [ids[0], ids[3]]}));
+    assert_eq!(r["exported"].as_array().unwrap().len(), 2);
+    assert!(std::fs::read(r["exported"][0].as_str().unwrap()).unwrap().starts_with(&[0xff, 0xd8]));
+    assert!(try_call(&mut s, "export_images", json!({"folder": d, "format": "jpg", "width": 320})).unwrap_err().contains("existe déjà"));
+    assert_eq!(std::fs::read_dir(&d).unwrap().count(), 2, "rien n'est écrit si un fichier existe");
+    call(&mut s, "export_csv", json!({"path": d.join("plans")}));
+    let t = std::fs::read_to_string(d.join("plans.csv")).unwrap();
+    assert_eq!(t.lines().count(), 5);
+    assert!(try_call(&mut s, "export_pdf", json!({"path": d.join("a.pdf"), "pages": "9"})).unwrap_err().contains("Pages"));
+    assert_eq!(call(&mut s, "export_pdf", json!({"path": d.join("a.pdf"), "pages": "2"}))["pages"], 1);
+
+    let p = call(&mut s, "set_layout", json!({"language": "en", "template": "4 frames 16:9, landscape page"}));
+    assert_eq!(p["per_page"], 4);
+    let p = call(&mut s, "get_project", json!({}));
+    assert_eq!((p["language"].as_str(), p["fields"][1]["label"].as_str()), (Some("en"), Some("Text")));
+    call(&mut s, "update_shots", json!({"shots": [{"shot_id": ids[0], "values": {"Shot size": "Close-up"}}]}));
+    call(&mut s, "draw", json!({"shot_id": ids[0], "items": [{"type": "preset", "preset": "Speech bubble"}]}));
+    assert!(try_call(&mut s, "set_layout", json!({"language": "xx"})).is_err());
+    assert_eq!(call(&mut s, "list_presets", json!({"category": "Arrows"}))["presets"].as_array().unwrap().len(), 60);
+}
+
+/// En anglais, rien de ce que l'agent lit n'est resté en français.
+#[test]
+fn outils_en_anglais() {
+    use storycraft_core::{Lang, i18n};
+    std::thread::spawn(|| {
+        let mut s = server();
+        i18n::set_ui(Lang::EN);
+        let text = tools::definitions().to_string() + &send(&mut s, "initialize", json!({})).to_string();
+        let fr: Vec<&str> = text.split(|c: char| !c.is_alphabetic()).filter(|w| ["plan", "plans", "champ", "champs", "fichier", "défaut", "pour", "dans", "avec", "objet"].contains(w)).collect();
+        assert!(fr.is_empty(), "{fr:?}");
+        assert!(text.contains("Draw") && text.contains("Characters"));
+        i18n::set_ui(Lang::FR);
+    })
+    .join()
+    .unwrap();
 }

@@ -125,7 +125,7 @@ fn fichiers_invalides_refuses_sans_panique() {
     let e = decode(&zip_with(&[("project.json", v.to_string().as_bytes())])).err().unwrap();
     assert!(e.contains("plus récente"), "{e}");
     // Une version future dont la structure a changé est reconnue aussi.
-    let e = decode(&zip_with(&[("project.json", br#"{"format": 2, "autre": true}"#)])).err().unwrap();
+    let e = decode(&zip_with(&[("project.json", br#"{"format": 3, "autre": true}"#)])).err().unwrap();
     assert!(e.contains("plus récente"), "{e}");
     // Image illisible dans l'archive.
     let json = serde_json::to_vec(&p).unwrap();
@@ -230,9 +230,9 @@ fn durees() {
     for t in ["", "   ", "abc", "-3", "3 images", "1:xx", ":", "1.5.2", "s", "∞", "nan", "inf", "1:-5"] {
         assert_eq!(parse_duration(t), None, "« {t} »");
     }
-    assert_eq!(format_duration(2.5), "2,5 s");
-    assert_eq!(format_duration(59.96), "1 min 0 s");
-    assert_eq!(format_duration(3723.0), "1 h 2 min 3 s");
+    assert_eq!(format_duration(2.5, Lang::FR), "2,5 s");
+    assert_eq!(format_duration(59.96, Lang::FR), "1 min 0 s");
+    assert_eq!(format_duration(3723.0, Lang::FR), "1 h 2 min 3 s");
     assert_eq!(display_duration("3"), "3 s");
     assert_eq!(display_duration("0:03"), "0:03");
     let mut p = Project::default();
@@ -328,10 +328,10 @@ fn modeles_presets_reglages() {
     assert!(templates().is_empty() && user_presets().is_empty() && recoveries().is_empty());
     assert_eq!(Settings::load(), Settings::default());
 
-    let t = Template { name: "Été / scope : « 2,39 »".into(), setup: rich().0.setup };
+    let t = Template { name: "Été / scope : « 2,39 »".into(), setup: rich().0.setup, lang: Lang::FR, id: "user:Été / scope : « 2,39 »".into() };
     let path = save_template(&t).unwrap();
     assert!(path.starts_with(home.join("modeles")) && path.parent() == Some(templates_dir().as_path()));
-    let long = Template { name: "é".repeat(400), setup: Setup::default() };
+    let long = Template { name: "é".repeat(400), setup: Setup::default(), lang: Lang::FR, id: String::new() };
     save_template(&long).unwrap();
     let read: BTreeMap<String, Setup> = templates().into_iter().map(|(_, t)| (t.name, t.setup)).collect();
     assert_eq!(read.len(), 2);
@@ -375,4 +375,53 @@ fn modeles_presets_reglages() {
     assert_eq!(recoveries().len(), 1);
     assert_eq!(load(&recoveries()[0]).unwrap().0, p);
     let _ = std::fs::remove_dir_all(home);
+}
+
+/// Un projet de la V0.1 (format 1) s'ouvre : français, sans séquence, inchangé par ailleurs.
+#[test]
+fn projet_v1() {
+    let (p, assets) = rich();
+    let mut v = serde_json::to_value(&p).unwrap();
+    let o = v.as_object_mut().unwrap();
+    for k in ["lang", "seq_numbers", "sequences"] {
+        o.remove(k);
+    }
+    o.insert("format".into(), 1.into());
+    let mut files = vec![("project.json".to_string(), v.to_string().into_bytes())];
+    files.extend(assets.0.iter().map(|(k, a)| (format!("images/{k}.{}", a.ext()), a.bytes.clone())));
+    let list: Vec<(&str, &[u8])> = files.iter().map(|f| (f.0.as_str(), f.1.as_slice())).collect();
+    let (q, _) = decode(&zip_with(&list)).unwrap();
+    assert_eq!((q.format, q.lang, q.seq_numbers, q.sequences.len()), (FORMAT_VERSION, Lang::FR, true, 0));
+    assert_eq!(q, p);
+}
+
+#[test]
+fn sequences_enregistrees() {
+    let (mut p, assets) = rich();
+    let id = p.shots[0].id;
+    p.make_sequence(&[id], "Intérieur nuit");
+    p.set_lang(Lang::EN);
+    let (q, _) = decode(&encode(&p, &assets).unwrap()).unwrap();
+    assert_eq!(q, p);
+    // Une séquence absente de la liste ne laisse pas de plan orphelin.
+    p.sequences.clear();
+    let (q, _) = decode(&encode(&p, &assets).unwrap()).unwrap();
+    assert!(q.shots.iter().all(|s| s.seq.is_none()));
+    let pdf = page::export_pdf_pages(&p, &assets, &[0]).unwrap();
+    assert!(pdf.starts_with(b"%PDF"));
+}
+
+#[test]
+fn modeles_et_suggestions() {
+    let mut s = Settings::default();
+    s.suggestions.entry("en".into()).or_default().insert("focale".into(), vec!["18 mm".into()]);
+    let t = &builtin_templates_in(Lang::EN)[0];
+    assert!(t.name.starts_with("2 frames"), "{}", t.name);
+    let en = s.setup(t, Lang::EN);
+    assert_eq!(en.fields.iter().find(|f| f.id == "focale").map(|f| (f.label.as_str(), f.options.len())), Some(("Lens", 1)));
+    assert_eq!(s.setup(t, Lang::FR), t.setup, "les suggestions sont propres à chaque langue");
+    // Un modèle personnel garde ses listes, mais se traduit.
+    let mine = Template { name: "x".into(), setup: Setup::new(Lang::FR), lang: Lang::FR, id: "user:x".into() };
+    assert_eq!(s.setup(&mine, Lang::EN).fields.iter().find(|f| f.id == "focale").map(|f| f.options.len()), Some(6));
+    assert_eq!(s.setup(&mine, Lang::EN).fields[0].label, "Action");
 }

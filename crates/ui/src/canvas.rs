@@ -1,6 +1,7 @@
 //! La zone de travail : pages, outils à la souris, poignées et saisie directe sur la page.
 
 use crate::app::StoryApp;
+use crate::snap::{self, Targets};
 use crate::state::*;
 use crate::theme;
 use egui::{Align2, Color32, CursorIcon, FontId, Pos2, Sense, Stroke, TextureOptions, pos2, vec2};
@@ -141,11 +142,14 @@ impl StoryApp {
         let shots = &self.project.shots[first.min(self.project.shots.len())..(first + per).min(self.project.shots.len())];
         let pages = self.project.page_count();
         let total = self.project.total_seconds();
+        let heads: Vec<(String, Option<String>)> = (first..first + shots.len()).map(|k| (self.project.shot_number(k), page::sequence_head(&self.project, k))).collect();
         let fresh = self.pages.get(&i).is_some_and(|c| {
             let k = &c.key;
             k.first == first
                 && k.pages == pages
                 && k.total == total
+                && k.lang == self.project.lang
+                && k.heads == heads
                 && k.hide == hide
                 && k.hide_node == hide_node
                 && k.title == self.project.title
@@ -160,6 +164,8 @@ impl StoryApp {
                 first,
                 pages,
                 total,
+                lang: self.project.lang,
+                heads,
                 hide: hide.clone(),
                 hide_node,
             };
@@ -287,38 +293,42 @@ impl StoryApp {
             {
                 let r = self.rect_screen(pg, z.rect);
                 let font = theme::semibold((14.0 * self.zoom).max(9.0));
-                ui.painter().text(r.left_center(), Align2::LEFT_CENTER, "Titre du projet", font, Color32::from_gray(190));
+                ui.painter().text(r.left_center(), Align2::LEFT_CENTER, tr("Titre du projet"), font, Color32::from_gray(190));
             }
             for z in over {
                 let r = self.rect_screen(pg, z.rect);
                 let at = pos2(r.max.x - 5.0, r.min.y + 6.0);
                 self.icons.paint(ui.painter(), "sc-warn", at, 12.0, theme::WARN);
                 ui.interact(egui::Rect::from_center_size(at, vec2(14.0, 14.0)), ui.scope_id().with(("over", format!("{:?}", z.slot))), Sense::hover())
-                    .on_hover_text("Le texte ne tient pas en entier. Raccourcis-le, ou réduis le nombre de cases ou de champs.");
+                    .on_hover_text(tr("Le texte ne tient pas en entier. Raccourcis-le, ou réduis le nombre de cases ou de champs."));
             }
             for cell in &cells {
                 let Some(idx) = self.project.shot_index(cell.shot) else { continue };
                 let r = self.rect_screen(pg, cell.rect);
-                if self.active == Some(cell.shot) {
+                let active = self.active == Some(cell.shot);
+                if active || self.shot_sel.contains(&cell.shot) {
                     let f = self.rect_screen(pg, cell.frame);
-                    ui.painter().rect_stroke(f.expand(1.5), 1.0, Stroke::new(1.5, theme::ACCENT), egui::StrokeKind::Outside);
+                    let c = if active { theme::ACCENT } else { theme::ACCENT.gamma_multiply(0.55) };
+                    ui.painter().rect_stroke(f.expand(1.5), 1.0, Stroke::new(1.5, c), egui::StrokeKind::Outside);
                 }
                 // Poignée pour réordonner, dans la marge de la case.
                 let grip = egui::Rect::from_center_size(pos2(r.min.x - 9.0, r.min.y + 8.0), vec2(16.0, 18.0));
                 let g = ui
                     .interact(grip, ui.scope_id().with(("grip", cell.shot)), Sense::click_and_drag())
                     .on_hover_cursor(CursorIcon::Grab)
-                    .on_hover_text("Glisser pour déplacer le plan");
+                    .on_hover_text(tr("Glisser pour déplacer le plan"));
                 let hover = ui.input(|i| i.pointer.hover_pos()).is_some_and(|p| r.expand(18.0).contains(p));
                 if hover || g.dragged() {
                     let c = if g.hovered() || g.dragged() { theme::ACCENT } else { theme::DISABLED };
                     self.icons.paint(ui.painter(), "sc-grip", grip.center(), 14.0, c);
                 }
                 if g.drag_started() {
-                    g.dnd_set_drag_payload(Payload::Shot(idx));
+                    let ids = if self.shot_sel.contains(&cell.shot) { self.selected_shots() } else { vec![cell.shot] };
+                    g.dnd_set_drag_payload(Payload::Shots(ids));
                 }
                 if g.clicked() {
-                    self.activate(Some(cell.shot));
+                    let m = ui.input(|i| i.modifiers);
+                    self.click_shot(idx, m);
                 }
             }
             // Emplacement libre : bouton pour ajouter un plan.
@@ -331,7 +341,7 @@ impl StoryApp {
                 let col = if r.hovered() { theme::ACCENT } else { Color32::from_gray(190) };
                 ui.painter().rect_stroke(f, 3.0, Stroke::new(1.0, col), egui::StrokeKind::Inside);
                 self.icons.paint(ui.painter(), "plus", f.center() - vec2(0.0, 10.0), 18.0, col);
-                ui.painter().text(f.center() + vec2(0.0, 12.0), Align2::CENTER_CENTER, "Ajouter un plan", FontId::proportional(12.0), col);
+                ui.painter().text(f.center() + vec2(0.0, 12.0), Align2::CENTER_CENTER, tr("Ajouter un plan"), FontId::proportional(12.0), col);
                 if r.clicked() {
                     let n = self.project.shots.len();
                     self.add_shot(n);
@@ -533,7 +543,8 @@ impl StoryApp {
             Tool::Line | Tool::Rect | Tool::Ellipse | Tool::Polygon => {
                 self.activate(Some(shot));
                 self.selection.clear();
-                self.drag = Some(Drag::Shape { start: p, node: None });
+                let start = self.snap_targets(shot, &[], mods).map_or(p, |t| t.point(p, snap::REACH * self.unit(shot), (true, true)));
+                self.drag = Some(Drag::Shape { start, node: None });
             }
             Tool::Text => {
                 self.activate(Some(shot));
@@ -553,7 +564,7 @@ impl StoryApp {
                     color,
                     m: Affine::translate((p.x, p.y - self.text_size * 0.6)),
                 };
-                self.insert(vec![Node::new("Texte", Kind::Text(body))]);
+                self.insert(vec![Node::new(tr("Texte"), Kind::Text(body))]);
                 let id = self.selection[0];
                 self.start_text(shot, id, true);
             }
@@ -664,6 +675,19 @@ impl StoryApp {
         }
     }
 
+    /// Lignes d'accroche du plan, ou rien si le magnétisme est coupé (réglage, ou Cmd pendant le geste).
+    fn snap_targets(&self, shot: u64, moving: &[NodeId], mods: egui::Modifiers) -> Option<Targets> {
+        if !self.settings.snap || mods.command {
+            return None;
+        }
+        Some(Targets::new(self.project.frame_rect(), &self.project.shot(shot)?.items, moving))
+    }
+
+    fn selection_bounds(&self) -> Option<Rect> {
+        let s = self.active_shot()?;
+        self.selection.iter().filter_map(|id| find(&s.items, *id)?.bounds()).reduce(|a, b| a.union(b))
+    }
+
     fn drag_to(&mut self, ui: &egui::Ui, pos: Pos2, mods: egui::Modifiers) {
         let Some(mut drag) = self.drag.take() else { return };
         if let Drag::Pan = drag {
@@ -679,6 +703,14 @@ impl StoryApp {
         let Some(p) = self.in_frame(shot, pos) else { return };
         let unit = self.unit(shot);
         let sc = self.settings.scale_strokes;
+        let reach = snap::REACH * unit;
+        let targets = match &drag {
+            Drag::Move { .. } | Drag::Scale { .. } => self.snap_targets(shot, &self.selection, mods),
+            Drag::Shape { node, .. } => self.snap_targets(shot, node.as_slice(), mods),
+            _ => None,
+        };
+        self.guides.clear();
+        let mut show_guides = false;
         match &mut drag {
             Drag::Pan => {}
             Drag::Move { start, orig, moved, clone, .. } => {
@@ -703,6 +735,12 @@ impl StoryApp {
                     d = if d.x.abs() > d.y.abs() { Vec2::new(d.x, 0.0) } else { Vec2::new(0.0, d.y) };
                 }
                 let sel = self.selection.clone();
+                let start_box = sel.iter().filter_map(|id| find(orig, *id)?.bounds()).reduce(|a, b| a.union(b));
+                if let (Some(t), Some(b)) = (&targets, start_box) {
+                    // Avec Maj, seul l'axe du mouvement s'accroche.
+                    d += t.rect(b + d, reach, (!mods.shift || d.x != 0.0, !mods.shift || d.y != 0.0));
+                    show_guides = true;
+                }
                 self.replace_items(shot, orig, |items| {
                     for id in &sel {
                         if let Some(n) = find_mut(items, *id) {
@@ -715,6 +753,11 @@ impl StoryApp {
                 let (mut ax, mut ay) = (1.0 - *u, 1.0 - *v);
                 if mods.alt {
                     (ax, ay) = (0.5, 0.5);
+                }
+                let mut p = p;
+                if let Some(t) = targets.as_ref().filter(|_| obb.rot == 0.0) {
+                    p = t.point(p, reach, (*u != 0.5, *v != 0.5));
+                    show_guides = true;
                 }
                 let loc = obb.to_frame().inverse() * p;
                 let r = obb.rect;
@@ -785,6 +828,11 @@ impl StoryApp {
                 if node.is_none() && (p - *start).hypot() < 4.0 * unit {
                     self.drag = Some(drag);
                     return;
+                }
+                let mut p = p;
+                if let Some(t) = targets.as_ref().filter(|_| !mods.shift) {
+                    p = t.point(p, reach, (true, true));
+                    show_guides = true;
                 }
                 let paths = self.shape_paths(*start, p, mods);
                 match node {
@@ -909,6 +957,9 @@ impl StoryApp {
                 }
             }
         }
+        if let (true, Some(t), Some(b)) = (show_guides, &targets, self.selection_bounds()) {
+            self.guides = t.guides(b);
+        }
         self.drag = Some(drag);
     }
 
@@ -923,12 +974,13 @@ impl StoryApp {
     fn release(&mut self, pos: Pos2, _mods: egui::Modifiers) {
         let Some(drag) = self.drag.take() else { return };
         self.marquee = None;
+        self.guides.clear();
         match drag {
             Drag::Shape { start, node: None } => {
                 // Un simple clic pose une forme de taille standard.
                 let Some(shot) = self.active else { return };
                 let Some(p) = self.in_frame(shot, pos) else { return };
-                if (p - start).hypot() < 12.0 * self.unit(shot) {
+                if (p - start).hypot() < (12.0 + snap::REACH) * self.unit(shot) {
                     let e = start + Vec2::new(300.0, if self.tool == Tool::Line { 0.0 } else { 200.0 });
                     let paths = self.shape_paths(start, e, egui::Modifiers::NONE);
                     let mut style = self.style.clone();
@@ -1140,6 +1192,10 @@ impl StoryApp {
             let r = egui::Rect::from_two_pos(self.sp(shot, m.origin()), self.sp(shot, Point::new(m.x1, m.y1)));
             painter.rect(r, 0.0, Color32::from_rgba_unmultiplied(0x4f, 0x80, 0xff, 26), Stroke::new(1.0, theme::HANDLE), egui::StrokeKind::Middle);
         }
+        for g in self.guides.clone() {
+            let (a, b) = if g.vertical { (Point::new(g.at, g.from), Point::new(g.at, g.to)) } else { (Point::new(g.from, g.at), Point::new(g.to, g.at)) };
+            painter.line_segment([self.sp(shot, a), self.sp(shot, b)], Stroke::new(1.0, theme::GUIDE));
+        }
         if self.selection.is_empty() {
             return;
         }
@@ -1239,9 +1295,9 @@ impl StoryApp {
                     }
                 }
             }
-            Payload::Shot(from) => {
+            Payload::Shots(ids) => {
                 let Some(i) = self.cell_at(pos) else { return };
-                let id = self.project.shots[i].id;
+                let (id, seq) = (self.project.shots[i].id, self.project.shots[i].seq);
                 let Some((pg, _)) = self.shot_frame(id) else { return };
                 let per = self.project.setup.per_page.max(1) as usize;
                 let r = self.rect_screen(pg, self.layout.cells[i % per]);
@@ -1253,20 +1309,12 @@ impl StoryApp {
                 } else {
                     ui.painter().vline(if after { r.max.x + 5.0 } else { r.min.x - 5.0 }, r.y_range(), st);
                 }
-                let (from, to) = (*from, i + after as usize);
                 if resp.dnd_release_payload::<Payload>().is_some() {
-                    self.drop_shot(from, to);
+                    self.drop_shots(ids, i + after as usize, Some(seq));
                 }
             }
             _ => {}
         }
-    }
-
-    pub fn drop_shot(&mut self, from: usize, to: usize) {
-        if to == from || to == from + 1 {
-            return;
-        }
-        self.mutate("", |p| p.move_shot(from, to));
     }
 
     // --- Saisie directe ---------------------------------------------------------------------------------------
@@ -1289,7 +1337,7 @@ impl StoryApp {
         self.mutate(&key, |p| match slot {
             Slot::Title => p.title = text,
             Slot::Num(id) => {
-                let auto = p.shot_index(id).map(|i| (i + 1).to_string());
+                let auto = p.shot_index(id).map(|i| p.auto_number(i));
                 if let Some(s) = p.shot_mut(id) {
                     let t = text.trim();
                     // Vide ou égal au numéro automatique : retour à l'automatique.

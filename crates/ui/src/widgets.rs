@@ -4,7 +4,7 @@ use crate::app::StoryApp;
 use crate::theme;
 use egui::ecolor::{Hsva, HsvaGamma};
 use egui::{Align2, Color32, CornerRadius, FontId, Response, Sense, Stroke, Ui, Vec2, pos2, vec2};
-use storycraft_core::Rgba;
+use storycraft_core::{Rgba, tr};
 
 pub const SWATCHES: [Rgba; 12] = [
     Rgba::INK,
@@ -65,7 +65,7 @@ impl StoryApp {
                 if allow_none {
                     let (r, s) = ui.allocate_exact_size(vec2(22.0, 22.0), Sense::click());
                     paint_swatch(ui, r, None, s.hovered() || color.is_none());
-                    if s.on_hover_text("Aucune couleur").clicked() {
+                    if s.on_hover_text(tr("Aucune couleur")).clicked() {
                         out = Some(None);
                     }
                 }
@@ -85,7 +85,7 @@ impl StoryApp {
             ui.horizontal(|ui| {
                 let id = ui.scope_id().with("hex");
                 let mut hex = ui.data_mut(|d| d.get_temp::<String>(id)).unwrap_or_else(|| color.map_or(String::new(), Rgba::hex));
-                let e = ui.add(egui::TextEdit::singleline(&mut hex).desired_width(84.0).hint_text("#rrvvbb"));
+                let e = ui.add(egui::TextEdit::singleline(&mut hex).desired_width(84.0).hint_text(tr("#rrvvbb")));
                 if e.changed()
                     && let Some(c) = Rgba::parse(&hex)
                 {
@@ -98,7 +98,7 @@ impl StoryApp {
                 }
                 let mut pc = color.map_or(100.0, |c| c.0[3] as f64 / 2.55).round();
                 let op = egui::DragValue::new(&mut pc).range(0.0..=100.0).max_decimals(0).suffix(" %");
-                if ui.add(op).on_hover_text("Opacité").changed() {
+                if ui.add(op).on_hover_text(tr("Opacité")).changed() {
                     let [r, g, b, _] = color.unwrap_or(Rgba::INK).0;
                     out = Some(Some(Rgba([r, g, b, (pc * 2.55).round() as u8])));
                 }
@@ -124,9 +124,9 @@ fn color_picker(ui: &mut Ui, color: Rgba) -> Option<Rgba> {
     let (mut h, mut s, mut v) = (h0, s0, v0);
     let w = ui.available_width();
     let (area, sv) = ui.allocate_exact_size(vec2(w, 96.0), Sense::click_and_drag());
-    sv.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Slider, true, "Saturation et luminosité"));
+    sv.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Slider, true, tr("Saturation et luminosité")));
     let (bar, hue) = ui.allocate_exact_size(vec2(w, 14.0), Sense::click_and_drag());
-    hue.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Slider, true, "Teinte"));
+    hue.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Slider, true, tr("Teinte")));
     let mut changed = false;
     if let Some(p) = sv.interact_pointer_pos().filter(|_| sv.clicked() || sv.dragged()) {
         s = ((p.x - area.min.x) / area.width()).clamp(0.0, 1.0);
@@ -205,22 +205,22 @@ pub fn faint(ui: &mut Ui, t: &str) {
 }
 
 /// Champ texte avec une liste de suggestions ; la saisie reste libre.
-pub fn suggest(ui: &mut Ui, id: egui::Id, text: &mut String, options: &[String], width: f32) -> bool {
+pub fn suggest(ui: &mut Ui, id: egui::Id, text: &mut String, options: &[String], width: f32, hint: &str) -> bool {
     let mut changed = false;
     ui.horizontal(|ui| {
         ui.spacing_mut().item_spacing.x = 2.0;
         let w = if options.is_empty() { width } else { width - 24.0 };
         changed |= if options.is_empty() {
-            ui.add(egui::TextEdit::multiline(text).id(id).desired_rows(1).desired_width(w)).changed()
+            ui.add(egui::TextEdit::multiline(text).id(id).hint_text(hint).desired_rows(1).desired_width(w)).changed()
         } else {
-            ui.add(egui::TextEdit::singleline(text).id(id).desired_width(w)).changed()
+            ui.add(egui::TextEdit::singleline(text).id(id).hint_text(hint).desired_width(w)).changed()
         };
         if !options.is_empty() {
             let b = ui.add(egui::Button::new("").min_size(vec2(22.0, 22.0)));
             let c = b.rect.center();
             let tri = vec![c + vec2(-4.0, -2.0), c + vec2(4.0, -2.0), c + vec2(0.0, 3.0)];
             ui.painter().add(egui::Shape::convex_polygon(tri, theme::MUTED, Stroke::NONE));
-            b.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, "Suggestions"));
+            b.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, tr("Suggestions")));
             egui::Popup::menu(&b).show(|ui| {
                 ui.set_min_width(180.0);
                 egui::ScrollArea::vertical().max_height(260.0).show(ui, |ui| {

@@ -1,15 +1,17 @@
 //! Bibliothèque de presets : personnages, flèches, cadres et décor, entièrement vectoriels.
 
 use crate::color::Rgba;
+use crate::i18n::{self, Lang};
 use crate::node::*;
 use crate::paint::{self, Roles, Tint};
 use kurbo::{Affine, BezPath, PathEl, Point, Rect, Vec2};
+use crate::tf;
 use std::sync::OnceLock;
 use unicode_normalization::{UnicodeNormalization, char::is_combining_mark};
 
 pub const CATEGORIES: [&str; 4] = ["Personnages", "Flèches", "Cadres", "Décor"];
 
-/// Un preset prêt à déposer. `nodes` contient une seule racine centrée sur (0, 0), en unités de case (1600 de large).
+/// Un preset prêt à déposer, en français (`label` et `nodes_in` traduisent). `nodes` contient une seule racine centrée sur (0, 0), en unités de case (1600 de large).
 #[derive(Clone, Debug)]
 pub struct Preset {
     pub name: String,
@@ -19,6 +21,60 @@ pub struct Preset {
     /// Couleur de la variante, pour les presets déclinés en plusieurs couleurs.
     pub color: Option<Rgba>,
     pub nodes: Vec<Node>,
+}
+
+impl Preset {
+    /// Nom dans la langue `lang`.
+    pub fn label(&self, lang: Lang) -> &str {
+        lang.tr(&self.name)
+    }
+    /// Objets à déposer : calques nommés dans la langue de l'interface, textes dans celle du projet.
+    pub fn nodes_in(&self, ui: Lang, project: Lang) -> Vec<Node> {
+        let mut v = self.nodes.clone();
+        for n in &mut v {
+            n.walk_mut(&mut |n| {
+                n.name = part_name(ui, &n.name);
+                if let Kind::Text(t) = &mut n.kind
+                    && let Some(text) = project.find(&t.text)
+                {
+                    let (w0, h0) = t.local_size();
+                    t.text = text.into();
+                    let (w1, h1) = t.local_size();
+                    t.m *= Affine::translate(((w0 - w1) / 2.0, (h0 - h1) / 2.0));
+                }
+            });
+        }
+        v
+    }
+}
+
+/// Nom d'une partie ; « Fenêtre 2.1 » se traduit sans son rang.
+fn part_name(lang: Lang, name: &str) -> String {
+    match name.rsplit_once(' ') {
+        Some((head, rank)) if rank.starts_with(|c: char| c.is_ascii_digit()) => format!("{} {rank}", lang.tr(head)),
+        _ => lang.tr(name).into(),
+    }
+}
+
+/// Mots de recherche de chaque preset, par langue.
+fn all_tags(lang: Lang) -> &'static [String] {
+    static T: OnceLock<Vec<(Lang, Vec<String>)>> = OnceLock::new();
+    let all = T.get_or_init(|| {
+        let of = |l: Lang| library().iter().map(move |p| if l == Lang::FR { p.tags.clone() } else { fold(&format!("{} {}", p.label(l), l.preset_tags(&p.name))) });
+        Lang::all().map(|l| (l, of(l).collect())).collect()
+    });
+    &all.iter().find(|t| t.0 == lang).unwrap_or(&all[0]).1
+}
+
+/// Preset nommé ainsi, dans n'importe quelle langue.
+pub fn by_name(name: &str) -> Option<&'static Preset> {
+    let same = |a: &str| words(&fold(a)).eq(words(&fold(name)));
+    library().iter().find(|p| Lang::all().any(|l| same(p.label(l))))
+}
+
+/// Catégorie nommée ainsi, dans n'importe quelle langue.
+pub fn category(name: &str) -> Option<&'static str> {
+    CATEGORIES.into_iter().find(|c| Lang::all().any(|l| fold(l.tr(c)) == fold(name)))
 }
 
 pub fn library() -> &'static [Preset] {
@@ -42,13 +98,18 @@ fn words(s: &str) -> impl Iterator<Item = &str> {
     s.split(|c: char| !c.is_alphanumeric()).filter(|w| !w.is_empty())
 }
 
-/// Indices dans `library()` des presets dont les mots-clés contiennent tous les mots cherchés (début de mot accepté).
+/// Indices dans `library()` des presets dont les mots-clés contiennent tous les mots cherchés (début de mot
+/// accepté) : dans la langue de l'interface, sinon dans une autre. `category` est une clé de `CATEGORIES`.
 pub fn search(query: &str, category: Option<&str>) -> Vec<usize> {
     let q = fold(query);
     let q: Vec<&str> = words(&q).collect();
-    let found = |p: &Preset| q.iter().all(|w| words(&p.tags).any(|t| t.starts_with(w)));
-    let in_category = |p: &Preset| category.is_none_or(|c| p.category == c);
-    library().iter().enumerate().filter(|(_, p)| in_category(p) && found(p)).map(|(i, _)| i).collect()
+    let within = |l: Lang| -> Vec<usize> {
+        let tags = all_tags(l);
+        let found = |i: usize| q.iter().all(|w| words(&tags[i]).any(|t| t.starts_with(w)));
+        library().iter().enumerate().filter(|(i, p)| category.is_none_or(|c| p.category == c) && found(*i)).map(|(i, _)| i).collect()
+    };
+    let ui = i18n::ui();
+    std::iter::once(ui).chain(Lang::all().filter(|l| *l != ui)).map(within).find(|v| !v.is_empty()).unwrap_or_default()
 }
 
 fn add(out: &mut Vec<Preset>, category: &'static str, name: impl Into<String>, synonyms: &str, color: Option<Rgba>, root: Node) {
@@ -74,7 +135,7 @@ fn svg(d: &str) -> Vec<SubPath> {
 /// Sous-tracés éditables à partir d'un chemin SVG.
 pub fn svg_paths(d: &str) -> Result<Vec<SubPath>, String> {
     let mut out: Vec<SubPath> = Vec::new();
-    let path = BezPath::from_svg(d).map_err(|e| format!("chemin SVG invalide ({e})"))?;
+    let path = BezPath::from_svg(d).map_err(|e| tf!("chemin SVG invalide ({e})", e = e))?;
     let curve = |out: &mut Vec<SubPath>, a: Point, b: Point, p: Point| {
         let s = out.last_mut().unwrap();
         s.anchors.last_mut().unwrap().hout = Some(a);
@@ -857,6 +918,43 @@ mod tests {
     }
     fn names(q: &str) -> Vec<&'static str> {
         search(q, None).into_iter().map(|i| library()[i].name.as_str()).collect()
+    }
+
+    /// Noms, parties, textes et catégories : tout est traduit.
+    #[test]
+    fn traduits() {
+        for l in Lang::all().filter(|l| *l != Lang::FR) {
+            let mut miss: Vec<String> = Vec::new();
+            let mut need = |k: &str| {
+                if l.find(k).is_none() {
+                    miss.push(k.into());
+                }
+            };
+            CATEGORIES.iter().for_each(|c| need(c));
+            for p in library() {
+                need(&p.name);
+                p.nodes[0].walk(&mut |n| {
+                    let head = n.name.rsplit_once(' ').filter(|x| x.1.starts_with(|c: char| c.is_ascii_digit())).map_or(n.name.as_str(), |x| x.0);
+                    need(head);
+                    if let Kind::Text(t) = &n.kind
+                        && t.text.chars().count() > 1
+                    {
+                        need(&t.text);
+                    }
+                });
+            }
+            miss.sort();
+            miss.dedup();
+            assert!(miss.is_empty(), "{} : {}", l.code(), miss.join("\n"));
+            let tagged = library().iter().filter(|p| !l.preset_tags(&p.name).is_empty()).count();
+            assert_eq!(tagged, library().len(), "{} : mots de recherche", l.code());
+            let names: HashSet<&str> = library().iter().map(|p| p.label(l)).collect();
+            assert_eq!(names.len(), library().len(), "{} : noms en double", l.code());
+        }
+        assert_eq!(by_name("Woman sitting, front view").map(|p| p.name.as_str()), Some("Femme assise, de face"));
+        assert_eq!(category("arrows"), Some("Flèches"));
+        // Un mot d'une autre langue que celle de l'interface trouve quand même.
+        assert!(!names("woman running").is_empty());
     }
 
     #[test]

@@ -5,6 +5,11 @@ use crate::commands::Cmd;
 use crate::state::*;
 use crate::theme;
 use crate::widgets::*;
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
+use std::sync::mpsc::{Receiver, channel};
+use std::time::SystemTime;
+use storycraft_core::{page, raster, store, tf, tr};
 use egui::{Align2, Color32, Frame, Margin, RichText, ScrollArea, Sense, Stroke, Ui, vec2};
 
 impl StoryApp {
@@ -35,34 +40,37 @@ impl StoryApp {
             ui.vertical(|ui| {
                 ui.add_space(8.0);
                 ui.label(RichText::new("StoryCraft").font(theme::semibold(26.0)));
-                faint(ui, "Storyboards vectoriels, prêts à imprimer.");
+                faint(ui, tr("Storyboards vectoriels, prêts à imprimer."));
             });
         });
         ui.add_space(16.0);
         let ctx = ui.ctx().clone();
         ui.horizontal(|ui| {
-            let primary = egui::Button::new(RichText::new("Nouveau projet").color(Color32::from_gray(20)).font(theme::semibold(13.0))).fill(theme::ACCENT).min_size(vec2(150.0, 32.0));
+            let primary = egui::Button::new(RichText::new(tr("Nouveau projet")).color(Color32::from_gray(20)).font(theme::semibold(13.0))).fill(theme::ACCENT).min_size(vec2(150.0, 32.0));
             if ui.add(primary).clicked() {
                 self.run(&ctx, Cmd::New);
             }
-            if ui.add(egui::Button::new("Ouvrir…").min_size(vec2(110.0, 32.0))).clicked() {
+            if ui.add(egui::Button::new(tr("Ouvrir…")).min_size(vec2(110.0, 32.0))).clicked() {
                 self.run(&ctx, Cmd::Open);
+            }
+            if ui.add(egui::Button::new(crate::commands::label(&Cmd::Settings)).min_size(vec2(110.0, 32.0))).clicked() {
+                self.run(&ctx, Cmd::Settings);
             }
         });
         if !self.recoveries.is_empty() {
             ui.add_space(20.0);
-            section(ui, "Projets non enregistrés à récupérer");
+            section(ui, tr("Projets non enregistrés à récupérer"));
             let mut act = None;
             for p in &self.recoveries {
                 ui.horizontal(|ui| {
                     let when = p.metadata().and_then(|m| m.modified()).ok().and_then(|t| t.elapsed().ok()).map_or(String::new(), ago);
                     let title = storycraft_core::store::load(p).map(|x| x.0.title).unwrap_or_default();
-                    let title = if title.trim().is_empty() { "Sans titre".to_string() } else { title };
+                    let title = if title.trim().is_empty() { tr("Sans titre").to_string() } else { title };
                     ui.label(format!("{title}  ·  {when}"));
-                    if ui.button("Récupérer").clicked() {
+                    if ui.button(tr("Récupérer")).clicked() {
                         act = Some((p.clone(), true));
                     }
-                    if ui.button("Supprimer").clicked() {
+                    if ui.button(tr("Supprimer")).clicked() {
                         act = Some((p.clone(), false));
                     }
                 });
@@ -70,16 +78,16 @@ impl StoryApp {
             match act {
                 Some((p, true)) => self.open_path(&p),
                 Some((p, false)) => self.dialogs.push(Dialog::Confirm {
-                    title: "Supprimer cette récupération ?".into(),
-                    text: "Le projet non enregistré sera définitivement perdu.".into(),
-                    ok: "Supprimer",
+                    title: tr("Supprimer cette récupération ?").into(),
+                    text: tr("Le projet non enregistré sera définitivement perdu.").into(),
+                    ok: tr("Supprimer"),
                     what: ConfirmWhat::DeleteFile(p),
                 }),
                 None => {}
             }
         }
         ui.add_space(20.0);
-        section(ui, "Démarrer avec un modèle");
+        section(ui, tr("Démarrer avec un modèle"));
         let mut pick = None;
         ui.horizontal_wrapped(|ui| {
             ui.spacing_mut().item_spacing = vec2(10.0, 10.0);
@@ -98,43 +106,183 @@ impl StoryApp {
             }
         });
         if let Some(i) = pick {
-            self.new_project(self.templates[i].setup.clone());
+            let setup = self.settings.setup(&self.templates[i], self.settings.new_lang());
+            self.new_project(setup);
         }
         if !self.settings.recent.is_empty() {
-            ui.add_space(20.0);
-            section(ui, "Projets récents");
-            let mut open = None;
+            self.recent_grid(ui);
+        }
+        ui.add_space(20.0);
+    }
+
+    /// Projets récents, avec leur première page.
+    fn recent_grid(&mut self, ui: &mut Ui) {
+        ui.add_space(20.0);
+        section(ui, tr("Projets récents"));
+        let ctx = ui.ctx().clone();
+        self.recents.load(&ctx, &self.settings.recent);
+        let (mut open, mut forget, mut show) = (None, None, None);
+        ui.horizontal_wrapped(|ui| {
+            ui.spacing_mut().item_spacing = vec2(12.0, 12.0);
             for (i, p) in self.settings.recent.iter().enumerate() {
-                let (r, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 34.0), Sense::click());
-                if resp.hovered() {
-                    ui.painter().rect_filled(r, 5.0, theme::HOVER);
+                let (r, resp) = ui.allocate_exact_size(vec2(174.0, 206.0), Sense::click());
+                let card = self.recents.cards.get(p);
+                let missing = !matches!(card, Some(c) if c.exists) && card.is_some();
+                let hover = resp.hovered() && !missing;
+                let edge = if hover { theme::ACCENT } else { theme::DIVIDER };
+                ui.painter().rect(r, 8.0, if hover { theme::HOVER } else { theme::PANEL }, Stroke::new(1.0, edge), egui::StrokeKind::Inside);
+                let pic = egui::Rect::from_min_size(r.min + vec2(8.0, 8.0), vec2(158.0, 146.0));
+                ui.painter().rect_filled(pic, 5.0, theme::SUNKEN);
+                match card.and_then(|c| c.tex.as_ref()) {
+                    Some(t) => {
+                        let s = t.size_vec2();
+                        let at = egui::Rect::from_center_size(pic.center(), s * (134.0 / s.y).min(146.0 / s.x));
+                        ui.painter().image(t.id(), at, egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)), Color32::WHITE);
+                    }
+                    None => self.icons.paint(ui.painter(), if missing { "circle-off" } else { "sc-shot" }, pic.center(), 26.0, theme::DISABLED),
                 }
-                let missing = !p.exists();
                 let name = p.file_stem().unwrap_or_default().to_string_lossy().into_owned();
-                let c = if missing { theme::DISABLED } else { theme::TEXT };
-                text_in(ui, egui::Rect::from_min_size(r.min + vec2(10.0, 0.0), vec2(260.0, 34.0)), &name, 13.0, c, Align2::LEFT_CENTER);
-                let dir = p.parent().map(|d| d.display().to_string()).unwrap_or_default();
-                let dir = if missing { format!("Introuvable : {dir}") } else { dir };
-                text_in(ui, egui::Rect::from_min_max(r.min + vec2(285.0, 0.0), r.max), &dir, 12.0, theme::FAINT, Align2::LEFT_CENTER);
+                let line = |k: f32| egui::Rect::from_min_size(egui::pos2(r.min.x + 10.0, pic.max.y + 6.0 + k * 19.0), vec2(154.0, 18.0));
+                text_in(ui, line(0.0), &name, 13.0, if missing { theme::DISABLED } else { theme::TEXT }, Align2::LEFT_CENTER);
+                let dir = p.parent().and_then(Path::file_name).unwrap_or_default().to_string_lossy().into_owned();
+                let sub = match card {
+                    Some(c) if !c.exists => tr("Introuvable").to_string(),
+                    Some(Card { when: Some(t), .. }) => format!("{}  ·  {dir}", ago(t.elapsed().unwrap_or_default())),
+                    _ => dir,
+                };
+                text_in(ui, line(1.0), &sub, 11.5, theme::FAINT, Align2::LEFT_CENTER);
                 resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, &name));
                 if resp.clicked() {
                     open = Some(i);
                 }
+                resp.context_menu(|ui| {
+                    if !missing && ui.button(tr("Afficher dans le dossier")).clicked() {
+                        show = Some(p.clone());
+                        ui.close();
+                    }
+                    if ui.button(tr("Retirer de la liste")).clicked() {
+                        forget = Some(p.clone());
+                        ui.close();
+                    }
+                });
+                resp.on_hover_text(p.display().to_string());
             }
-            if let Some(i) = open {
-                self.run(&ctx, Cmd::OpenRecent(i));
-            }
+        });
+        if let Some(p) = show {
+            reveal(&p);
+        }
+        if let Some(p) = forget {
+            self.settings.recent.retain(|r| *r != p);
+            let _ = self.settings.save();
+        }
+        if let Some(i) = open {
+            self.run(&ctx, Cmd::OpenRecent(i));
         }
     }
+}
+
+/// Montre un fichier dans le Finder ou l'explorateur.
+fn reveal(p: &Path) {
+    let dir = p.parent().unwrap_or(p);
+    let mut c = match std::env::consts::OS {
+        "macos" => {
+            let mut c = std::process::Command::new("open");
+            c.arg("-R").arg(p);
+            c
+        }
+        "windows" => {
+            let mut c = std::process::Command::new("explorer");
+            c.arg(dir);
+            c
+        }
+        _ => {
+            let mut c = std::process::Command::new("xdg-open");
+            c.arg(dir);
+            c
+        }
+    };
+    let _ = c.spawn();
+}
+
+/// Vignette d'un projet récent.
+pub struct Card {
+    pub exists: bool,
+    pub when: Option<SystemTime>,
+    pub tex: Option<egui::TextureHandle>,
+}
+
+struct Loaded {
+    path: PathBuf,
+    when: Option<SystemTime>,
+    image: Option<egui::ColorImage>,
+}
+
+/// Vignettes, dessinées dans un autre fil : un gros projet ne bloque pas l'accueil.
+#[derive(Default)]
+pub struct Recents {
+    pub cards: HashMap<PathBuf, Card>,
+    asked: Vec<PathBuf>,
+    rx: Option<Receiver<Loaded>>,
+}
+
+impl Recents {
+    /// À l'arrivée sur l'accueil : les fichiers ont pu changer.
+    pub fn refresh(&mut self) {
+        self.asked.clear();
+        self.rx = None;
+    }
+
+    fn load(&mut self, ctx: &egui::Context, list: &[PathBuf]) {
+        while let Some(l) = self.rx.as_ref().and_then(|rx| rx.try_recv().ok()) {
+            let tex = l.image.map(|i| ctx.load_texture(format!("recent-{}", l.path.display()), i, egui::TextureOptions::LINEAR));
+            self.cards.insert(l.path, Card { exists: l.when.is_some(), when: l.when, tex });
+        }
+        if self.asked == list {
+            return;
+        }
+        self.asked = list.to_vec();
+        let (tx, rx) = channel();
+        self.rx = Some(rx);
+        let known: HashMap<PathBuf, Option<SystemTime>> = self.cards.iter().map(|(p, c)| (p.clone(), c.when)).collect();
+        let (list, ctx) = (list.to_vec(), ctx.clone());
+        let scale = ctx.pixels_per_point() as f64;
+        std::thread::spawn(move || {
+            for path in list {
+                let when = path.metadata().and_then(|m| m.modified()).ok();
+                if known.get(&path).is_some_and(|w| *w == when) {
+                    continue;
+                }
+                let image = when.and_then(|_| thumbnail(&path, scale));
+                if tx.send(Loaded { path, when, image }).is_err() {
+                    return;
+                }
+                ctx.request_repaint();
+            }
+        });
+    }
+}
+
+/// Première page d'un projet.
+fn thumbnail(path: &Path, scale: f64) -> Option<egui::ColorImage> {
+    // Un fichier abîmé ne doit coûter que sa vignette.
+    std::panic::catch_unwind(|| {
+        let (p, assets) = store::load(path).ok()?;
+        let l = storycraft_core::layout(&p.setup);
+        let scene = page::build(&p, &l, &assets, 0, None).scene;
+        let k = (134.0 / scene.h).min(146.0 / scene.w) * scale.max(1.0) * 1.5;
+        let pix = raster::render_page(&scene, &assets, k)?;
+        Some(egui::ColorImage::from_rgba_premultiplied([pix.width() as usize, pix.height() as usize], pix.data()))
+    })
+    .ok()?
 }
 
 fn ago(d: std::time::Duration) -> String {
     let m = d.as_secs() / 60;
     match m {
-        0 => "à l'instant".into(),
-        1..60 => format!("il y a {m} min"),
-        60..1440 => format!("il y a {} h", m / 60),
-        _ => format!("il y a {} j", m / 1440),
+        0 => tr("à l'instant").into(),
+        1..60 => tf!("il y a {n} min", n = m),
+        60..1440 => tf!("il y a {n} h", n = m / 60),
+        _ => tf!("il y a {n} j", n = m / 1440),
     }
 }
 

@@ -62,7 +62,7 @@ impl Assets {
 
     /// Importe une image (PNG, JPEG, WebP, GIF, BMP, TIFF) et renvoie sa clé.
     pub fn import(&mut self, data: &[u8]) -> Result<String, String> {
-        let err = |e: &dyn std::fmt::Display| format!("Image illisible : {e}");
+        let err = |e: &dyn std::fmt::Display| crate::tf!("Image illisible : {e}", e = e);
         let reader = ImageReader::new(std::io::Cursor::new(data)).with_guessed_format().map_err(|e| err(&e))?;
         let format = reader.format();
         let mut dec = reader.into_decoder().map_err(|e| err(&e))?;

@@ -162,5 +162,5 @@ pub fn write(title: &str, pages: &[Scene], assets: &Assets) -> Result<Vec<u8>, S
         page.finish();
     }
     doc.set_metadata(Metadata::new().title(title.to_string()).creator("StoryCraft".into()).language("fr".into()));
-    doc.finish().map_err(|e| format!("Export PDF : {e:?}"))
+    doc.finish().map_err(|e| crate::tf!("Export PDF : {e}", e = format!("{e:?}")))
 }

@@ -1,12 +1,14 @@
 //! Projet, plans, champs et modèles de mise en page.
 
 use crate::FRAME_W;
+use crate::i18n::{self, Lang};
 use crate::node::*;
 use kurbo::{Rect, Vec2};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
-pub const FORMAT_VERSION: u32 = 1;
+/// 1 : V0.1. 2 : langue du projet et séquences.
+pub const FORMAT_VERSION: u32 = 2;
 
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Ratio {
@@ -28,7 +30,7 @@ impl Ratio {
         if v.is_finite() && v > 0.0 { v.clamp(0.1, 10.0) } else { 16.0 / 9.0 }
     }
     pub fn label(self) -> String {
-        let n = |v: f64| format!("{v:.2}").trim_end_matches('0').trim_end_matches('.').replace('.', ",");
+        let n = |v| trim_number(v, 2, i18n::ui());
         format!("{}:{}", n(self.w), n(self.h))
     }
     pub fn is_preset(self) -> bool {
@@ -140,7 +142,35 @@ impl Default for Setup {
     }
 }
 
+/// Les champs d'origine (clés françaises).
+fn builtin_fields() -> &'static [FieldDef] {
+    static F: std::sync::OnceLock<Vec<FieldDef>> = std::sync::OnceLock::new();
+    F.get_or_init(|| Setup::default().fields)
+}
+
 impl Setup {
+    /// Réglages d'origine, champs dans la langue `lang`.
+    pub fn new(lang: Lang) -> Self {
+        let mut s = Setup::default();
+        s.translate(Lang::FR, lang);
+        s
+    }
+
+    /// Traduit les libellés et suggestions d'origine ; ce que l'utilisateur a écrit ne change pas.
+    pub fn translate(&mut self, from: Lang, to: Lang) {
+        for d in &mut self.fields {
+            let Some(base) = builtin_fields().iter().find(|b| b.id == d.id) else { continue };
+            if d.label == from.tr(&base.label) {
+                d.label = to.tr(&base.label).into();
+            }
+            for o in &mut d.options {
+                if let Some(k) = base.options.iter().find(|k| from.tr(k) == *o) {
+                    *o = to.tr(k).into();
+                }
+            }
+        }
+    }
+
     /// Nouvel identifiant de champ, unique.
     pub fn new_field_id(&self) -> String {
         (1..).map(|i| format!("champ{i}")).find(|id| self.fields.iter().all(|f| &f.id != id)).unwrap()
@@ -159,6 +189,16 @@ pub struct Shot {
     pub values: BTreeMap<String, String>,
     #[serde(default)]
     pub items: Vec<Node>,
+    /// Séquence du plan. Les plans d'une séquence se suivent toujours (`fix_sequences`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub seq: Option<u64>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Sequence {
+    pub id: u64,
+    #[serde(default)]
+    pub name: String,
 }
 
 impl Shot {
@@ -187,6 +227,19 @@ pub struct Project {
     pub setup: Setup,
     pub shots: Vec<Shot>,
     pub next_id: u64,
+    /// Langue du contenu : pages, champs et durées.
+    #[serde(default)]
+    pub lang: Lang,
+    /// Dans l'ordre des plans.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub sequences: Vec<Sequence>,
+    /// Numérote par séquence : 1A, 1B, 2A…
+    #[serde(default = "yes")]
+    pub seq_numbers: bool,
+}
+
+fn yes() -> bool {
+    true
 }
 
 impl Default for Project {
@@ -197,9 +250,15 @@ impl Default for Project {
 
 impl Project {
     pub fn new(setup: Setup) -> Self {
-        let mut p = Project { format: FORMAT_VERSION, title: String::new(), setup, shots: Vec::new(), next_id: 1 };
-        for _ in 0..p.setup.per_page.min(2) {
-            p.add_shot(p.shots.len());
+        let n = setup.per_page.min(2) as usize;
+        Self::create(setup, Lang::FR, n)
+    }
+    /// Projet de `shots` plans vides ; `lang` est la langue des champs de `setup`.
+    pub fn create(setup: Setup, lang: Lang, shots: usize) -> Self {
+        let mut p =
+            Project { format: FORMAT_VERSION, title: String::new(), setup, shots: Vec::new(), next_id: 1, lang, sequences: Vec::new(), seq_numbers: true };
+        for i in 0..shots {
+            p.add_shot(i);
         }
         p
     }
@@ -215,7 +274,10 @@ impl Project {
     }
     pub fn add_shot(&mut self, at: usize) -> u64 {
         let id = self.id();
-        self.shots.insert(at.min(self.shots.len()), Shot { id, ..Default::default() });
+        let at = at.min(self.shots.len());
+        // Un plan ajouté rejoint la séquence de celui qui le précède.
+        let seq = self.shots.get(at.saturating_sub(1)).and_then(|s| s.seq);
+        self.shots.insert(at, Shot { id, seq, ..Default::default() });
         id
     }
     pub fn duplicate_shot(&mut self, i: usize) -> Option<u64> {
@@ -229,13 +291,159 @@ impl Project {
     }
     /// Déplace un plan devant la position `to` (comptée avant le déplacement).
     pub fn move_shot(&mut self, from: usize, to: usize) {
-        if from >= self.shots.len() {
+        if let Some(id) = self.shots.get(from).map(|s| s.id) {
+            self.move_shots(&[id], to, None);
+        }
+    }
+    /// Déplace des plans, dans leur ordre, devant la position `to` (comptée avant le déplacement).
+    /// `hint` : séquence visée, quand la destination est la limite de deux séquences.
+    pub fn move_shots(&mut self, ids: &[u64], to: usize, hint: Option<Option<u64>>) {
+        let at = self.shots.iter().take(to).filter(|s| !ids.contains(&s.id)).count();
+        let (mut block, mut rest): (Vec<Shot>, Vec<Shot>) = std::mem::take(&mut self.shots).into_iter().partition(|s| ids.contains(&s.id));
+        let prev = at.checked_sub(1).and_then(|i| rest.get(i)).map(|s| s.seq);
+        let next = rest.get(at).map(|s| s.seq);
+        // Au milieu d'une séquence, on la rejoint forcément.
+        let inside = prev == next && prev.flatten().is_some();
+        let hint = hint.filter(|h| Some(*h) == prev || Some(*h) == next);
+        let around = [prev, next];
+        for s in &mut block {
+            let whole = s.seq.is_some() && !rest.iter().any(|r| r.seq == s.seq);
+            let keep = !inside && (whole || hint.is_none() && (s.seq.is_none() || around.contains(&Some(s.seq))));
+            if !keep {
+                s.seq = hint.or(prev).or(next).flatten();
+            }
+        }
+        rest.splice(at..at, block);
+        self.shots = rest;
+    }
+
+    // --- Séquences -------------------------------------------------------------------------------
+
+    /// Remet d'accord plans et séquences : ordre des plans, séquences vides retirées, séquence coupée
+    /// en deux par une autre dédoublée.
+    pub fn fix_sequences(&mut self) {
+        if self.sequences.is_empty() && self.shots.iter().all(|s| s.seq.is_none()) {
             return;
         }
-        let s = self.shots.remove(from);
-        let to = if to > from { to - 1 } else { to };
-        self.shots.insert(to.min(self.shots.len()), s);
+        let mut old = std::mem::take(&mut self.sequences);
+        let mut out: Vec<Sequence> = Vec::new();
+        // Séquence d'origine du plan précédent, et celle qui la remplace.
+        let mut run: Option<(u64, u64)> = None;
+        for i in 0..self.shots.len() {
+            let Some(s) = self.shots[i].seq else {
+                run = None;
+                continue;
+            };
+            if run.is_none_or(|r| r.0 != s) {
+                let seq = if let Some(k) = old.iter().position(|q| q.id == s) {
+                    Some(old.remove(k))
+                } else {
+                    out.iter().find(|q| q.id == s).map(|q| q.name.clone()).map(|name| Sequence { id: self.id(), name })
+                };
+                run = seq.map(|q| {
+                    let id = q.id;
+                    out.push(q);
+                    (s, id)
+                });
+            }
+            self.shots[i].seq = run.map(|r| r.1);
+        }
+        self.sequences = out;
     }
+    /// Réunit des plans en une nouvelle séquence, à la place du premier.
+    pub fn make_sequence(&mut self, ids: &[u64], name: &str) -> Option<u64> {
+        let first = self.shots.iter().position(|s| ids.contains(&s.id))?;
+        self.move_shots(ids, first, None);
+        let id = self.id();
+        self.sequences.push(Sequence { id, name: name.trim().into() });
+        for s in self.shots.iter_mut().filter(|s| ids.contains(&s.id)) {
+            s.seq = Some(id);
+        }
+        self.fix_sequences();
+        Some(id)
+    }
+    /// Place des plans dans une séquence, à sa suite, ou hors de toute séquence.
+    pub fn assign_sequence(&mut self, ids: &[u64], seq: Option<u64>) {
+        match seq {
+            Some(q) => {
+                let Some(last) = self.shots.iter().rposition(|s| s.seq == Some(q)) else { return };
+                let ids: Vec<u64> = self.shots.iter().filter(|s| ids.contains(&s.id) && s.seq != Some(q)).map(|s| s.id).collect();
+                // Un plan qui touche déjà la séquence ne bouge pas.
+                let first = self.shots.iter().position(|s| s.seq == Some(q)).unwrap_or(0);
+                let just_before = first >= ids.len() && self.shots[first - ids.len()..first].iter().all(|s| ids.contains(&s.id));
+                if !just_before {
+                    self.move_shots(&ids, last + 1, None);
+                }
+                self.shots.iter_mut().filter(|s| ids.contains(&s.id)).for_each(|s| s.seq = Some(q));
+            }
+            None => {
+                for id in ids {
+                    let Some(q) = self.shot(*id).and_then(|s| s.seq) else { continue };
+                    let (Some(i), Some(first), Some(last)) =
+                        (self.shot_index(*id), self.shots.iter().position(|s| s.seq == Some(q)), self.shots.iter().rposition(|s| s.seq == Some(q)))
+                    else {
+                        continue;
+                    };
+                    if i != first {
+                        self.move_shots(&[*id], last + 1, None);
+                    }
+                    if let Some(s) = self.shot_mut(*id) {
+                        s.seq = None;
+                    }
+                }
+            }
+        }
+        self.fix_sequences();
+    }
+    /// Retire une séquence ; ses plans restent.
+    pub fn dissolve_sequence(&mut self, id: u64) {
+        self.shots.iter_mut().filter(|s| s.seq == Some(id)).for_each(|s| s.seq = None);
+        self.fix_sequences();
+    }
+    pub fn sequence_mut(&mut self, id: u64) -> Option<&mut Sequence> {
+        self.sequences.iter_mut().find(|s| s.id == id)
+    }
+    /// Rang (à partir de 0) de la séquence du plan `i`.
+    pub fn sequence_rank(&self, i: usize) -> Option<usize> {
+        let id = self.shots[i].seq?;
+        self.sequences.iter().position(|s| s.id == id)
+    }
+    /// Le plan `i` ouvre-t-il une séquence ?
+    pub fn opens_sequence(&self, i: usize) -> bool {
+        self.shots[i].seq.is_some() && (i == 0 || self.shots[i - 1].seq != self.shots[i].seq)
+    }
+    pub fn sequence_seconds(&self, id: u64) -> f64 {
+        self.shots.iter().filter(|s| s.seq == Some(id)).map(|s| s.seconds()).sum()
+    }
+    /// « Séquence 1 : Cuisine ».
+    pub fn sequence_title(&self, rank: usize, lang: Lang) -> String {
+        let n = rank + 1;
+        match self.sequences[rank].name.trim() {
+            "" => lang.fill("Séquence {n}", &[("n", &n)]),
+            name => lang.fill("Séquence {n} : {nom}", &[("n", &n), ("nom", &name)]),
+        }
+    }
+
+    // --- Langue ----------------------------------------------------------------------------------
+
+    /// Change la langue du contenu : champs, suggestions et valeurs choisies parmi elles.
+    pub fn set_lang(&mut self, to: Lang) {
+        let from = std::mem::replace(&mut self.lang, to);
+        if from == to {
+            return;
+        }
+        self.setup.translate(from, to);
+        for base in builtin_fields() {
+            for s in &mut self.shots {
+                if let Some(v) = s.values.get_mut(&base.id)
+                    && let Some(k) = base.options.iter().find(|k| from.tr(k) == *v)
+                {
+                    *v = to.tr(k).into();
+                }
+            }
+        }
+    }
+
     pub fn shot_index(&self, id: u64) -> Option<usize> {
         self.shots.iter().position(|s| s.id == id)
     }
@@ -251,9 +459,18 @@ impl Project {
         }
     }
     pub fn shot_number(&self, i: usize) -> String {
-        match &self.shots[i].num {
-            Some(n) => n.clone(),
-            None => (i + 1).to_string(),
+        self.shots[i].num.clone().unwrap_or_else(|| self.auto_number(i))
+    }
+    /// Numéro automatique : le rang, ou « 2C » pour le troisième plan de la deuxième séquence.
+    pub fn auto_number(&self, i: usize) -> String {
+        if !self.seq_numbers || self.sequences.is_empty() {
+            return (i + 1).to_string();
+        }
+        let seq = self.shots[i].seq;
+        let k = self.shots[..i].iter().filter(|s| s.seq == seq).count();
+        match self.sequence_rank(i) {
+            Some(r) => format!("{}{}", r + 1, letters(k)),
+            None => (k + 1).to_string(),
         }
     }
     pub fn total_seconds(&self) -> f64 {
@@ -334,11 +551,11 @@ pub fn parse_duration(s: &str) -> Option<f64> {
         }
         let v: f64 = num.parse().ok()?;
         let k = match unit.trim() {
-            "h" => 3600.0,
+            "h" | "hr" | "hrs" | "heure" | "heures" | "hour" | "hours" => 3600.0,
             "ms" => 0.001,
-            "min" | "mn" | "m" | "'" => 60.0,
+            "min" | "mins" | "mn" | "m" | "minute" | "minutes" | "'" => 60.0,
             "" if last == 3600.0 => 60.0,
-            "" | "s" | "sec" | "secs" | "seconde" | "secondes" | "\"" | "''" => 1.0,
+            "" | "s" | "sec" | "secs" | "seconde" | "secondes" | "second" | "seconds" | "\"" | "''" => 1.0,
             _ => return None,
         };
         total += v * k;
@@ -362,9 +579,28 @@ pub fn parse_duration(s: &str) -> Option<f64> {
     any.then_some(total)
 }
 
-pub fn format_duration(t: f64) -> String {
+/// A, B… Z, AA, AB…
+fn letters(mut k: usize) -> String {
+    let mut out = String::new();
+    loop {
+        out.insert(0, (b'A' + (k % 26) as u8) as char);
+        match (k / 26).checked_sub(1) {
+            Some(n) => k = n,
+            None => return out,
+        }
+    }
+}
+
+/// Nombre sans zéros inutiles, avec le séparateur décimal de la langue.
+pub fn trim_number(v: f64, decimals: usize, lang: Lang) -> String {
+    let s = format!("{v:.decimals$}");
+    let s = if s.contains('.') { s.trim_end_matches('0').trim_end_matches('.') } else { &s };
+    s.replace('.', &lang.decimal().to_string())
+}
+
+pub fn format_duration(t: f64, lang: Lang) -> String {
     let t = (t * 10.0).round() / 10.0;
-    let num = |v: f64| format!("{v:.1}").trim_end_matches('0').trim_end_matches('.').replace('.', ",");
+    let num = |v| trim_number(v, 1, lang);
     if t < 60.0 {
         return format!("{} s", num(t));
     }
@@ -380,4 +616,148 @@ pub fn display_duration(s: &str) -> String {
         return String::new();
     }
     if t.chars().all(|c| c.is_ascii_digit() || c == ',' || c == '.') { format!("{t} s") } else { t.to_string() }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn project(n: usize) -> Project {
+        Project::create(Setup::default(), Lang::FR, n)
+    }
+    fn numbers(p: &Project) -> String {
+        (0..p.shots.len()).map(|i| p.shot_number(i)).collect::<Vec<_>>().join(" ")
+    }
+    fn ids(p: &Project) -> Vec<u64> {
+        p.shots.iter().map(|s| s.id).collect()
+    }
+    /// Chaque séquence est d'un seul tenant, dans l'ordre, et non vide.
+    fn check(p: &Project) {
+        let mut seen: Vec<u64> = p.shots.iter().filter_map(|s| s.seq).collect();
+        seen.dedup();
+        assert_eq!(seen, p.sequences.iter().map(|s| s.id).collect::<Vec<_>>());
+    }
+
+    #[test]
+    fn champs_traduits() {
+        for l in Lang::all().filter(|l| *l != Lang::FR) {
+            for f in builtin_fields() {
+                for k in std::iter::once(&f.label).chain(&f.options).filter(|k| !k.ends_with(" mm")) {
+                    assert!(l.find(k).is_some(), "{} : {k}", l.code());
+                }
+                // Deux suggestions confondues ne se retrouveraient plus en changeant de langue.
+                let mut names: Vec<&str> = f.options.iter().map(|o| l.tr(o)).collect();
+                names.sort();
+                names.dedup();
+                assert_eq!(names.len(), f.options.len(), "{} : {}", l.code(), f.label);
+            }
+        }
+    }
+
+    #[test]
+    fn changer_de_langue() {
+        let mut p = project(2);
+        p.shots[0].set_value("valeur", "Gros plan".into());
+        p.shots[0].set_value("action", "Gros plan".into());
+        p.shots[1].set_value("valeur", "Plan ceinture".into());
+        p.setup.fields[0].label = "Description".into();
+        p.setup.fields[6].options.push("Plan ceinture".into());
+        let before = p.clone();
+        p.set_lang(Lang::EN);
+        assert_eq!((p.setup.fields[0].label.as_str(), p.setup.fields[1].label.as_str()), ("Description", "Text"));
+        assert_eq!((p.shots[0].value("valeur"), p.shots[0].value("action")), ("Close-up", "Gros plan"));
+        assert_eq!(p.shots[1].value("valeur"), "Plan ceinture");
+        assert_eq!(p.setup.fields[6].options.last().unwrap(), "Plan ceinture");
+        p.set_lang(Lang::FR);
+        assert_eq!(p, before, "aller et retour");
+    }
+
+    #[test]
+    fn sequences() {
+        let mut p = project(6);
+        let id = ids(&p);
+        assert_eq!(numbers(&p), "1 2 3 4 5 6");
+        let a = p.make_sequence(&id[0..2], "Cuisine").unwrap();
+        let b = p.make_sequence(&id[2..5], "").unwrap();
+        check(&p);
+        assert_eq!(numbers(&p), "1A 1B 2A 2B 2C 1");
+        assert_eq!((p.sequence_title(0, Lang::FR), p.sequence_title(1, Lang::EN)), ("Séquence 1 : Cuisine".into(), "Sequence 2".into()));
+        p.shots[0].duree = "2".into();
+        p.shots[1].duree = "3,5".into();
+        assert_eq!(p.sequence_seconds(a), 5.5);
+        p.seq_numbers = false;
+        assert_eq!(numbers(&p), "1 2 3 4 5 6");
+        p.seq_numbers = true;
+        // Un plan ajouté ou dupliqué reste dans la séquence.
+        let n = p.add_shot(2);
+        assert_eq!(p.shot(n).unwrap().seq, Some(a));
+        p.shots.remove(2);
+        // Au milieu d'une autre séquence, un plan la rejoint.
+        p.move_shots(&[id[0]], 4, None);
+        p.fix_sequences();
+        check(&p);
+        assert_eq!(p.shot(id[0]).unwrap().seq, Some(b));
+        assert_eq!(numbers(&p), "1A 2A 2B 2C 2D 1");
+        // À la limite, la destination tranche.
+        p.move_shots(&[id[0]], 1, Some(Some(a)));
+        p.fix_sequences();
+        assert_eq!(ids(&p), id[1..2].iter().chain(&id[0..1]).chain(&id[2..]).copied().collect::<Vec<_>>());
+        assert_eq!(numbers(&p), "1A 1B 2A 2B 2C 1");
+        // Une séquence entière se déplace sans se dissoudre.
+        p.move_shots(&[id[1], id[0]], 5, Some(None));
+        p.fix_sequences();
+        check(&p);
+        assert_eq!(p.sequences.iter().map(|s| s.id).collect::<Vec<_>>(), [b, a]);
+        assert_eq!(numbers(&p), "1A 1B 1C 2A 2B 1");
+        // Découper le milieu d'une séquence : la suite garde son nom.
+        p.sequence_mut(b).unwrap().name = "Rue".into();
+        p.make_sequence(&[id[3]], "Voiture");
+        check(&p);
+        assert_eq!(p.sequences.iter().map(|s| s.name.as_str()).collect::<Vec<_>>(), ["Rue", "Voiture", "Rue", "Cuisine"]);
+        // Sortir un plan du milieu ne coupe pas la séquence.
+        let mut q = project(4);
+        let k = ids(&q);
+        let s = q.make_sequence(&k[0..3], "S").unwrap();
+        q.assign_sequence(&[k[1]], None);
+        check(&q);
+        assert_eq!((q.sequences.len(), q.shot(k[1]).unwrap().seq), (1, None));
+        assert_eq!(ids(&q), [k[0], k[2], k[1], k[3]]);
+        // Rejoindre par le début ne déplace pas le plan qui touche la séquence.
+        q.assign_sequence(&[k[3]], Some(s));
+        check(&q);
+        assert_eq!(ids(&q), [k[0], k[2], k[3], k[1]]);
+        q.dissolve_sequence(s);
+        assert!(q.sequences.is_empty() && q.shots.iter().all(|s| s.seq.is_none()));
+        assert_eq!(numbers(&q), "1 2 3 4");
+        // Lettres au-delà de Z.
+        assert_eq!([0, 25, 26, 51, 52, 702].map(letters), ["A", "Z", "AA", "AZ", "BA", "AAA"]);
+    }
+
+    /// Des déplacements au hasard gardent tous les plans et des séquences d'un seul tenant.
+    #[test]
+    fn sequences_au_hasard() {
+        let mut seed = 7u64;
+        let mut rnd = move |n: usize| {
+            seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+            (seed >> 33) as usize % n
+        };
+        let mut p = project(12);
+        for _ in 0..3000 {
+            let n = p.shots.len();
+            let some: Vec<u64> = (0..1 + rnd(4)).map(|_| p.shots[rnd(n)].id).collect();
+            let hint = [None, Some(p.shots[rnd(n)].seq)][rnd(2)];
+            match rnd(6) {
+                0..3 => p.move_shots(&some, rnd(n + 1), hint),
+                3 => drop(p.make_sequence(&some, "x")),
+                4 => p.assign_sequence(&some, p.shots[rnd(n)].seq),
+                _ => p.shots[rnd(n)].seq = Some(rnd(40) as u64),
+            }
+            p.fix_sequences();
+            check(&p);
+            let mut all = ids(&p);
+            all.sort();
+            all.dedup();
+            assert_eq!(all.len(), 12);
+        }
+    }
 }

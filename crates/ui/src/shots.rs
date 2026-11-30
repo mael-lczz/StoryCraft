@@ -1,0 +1,445 @@
+//! Plans : liste de gauche, sélection multiple, séquences et onglet « Plan ».
+
+use crate::app::StoryApp;
+use crate::commands::Cmd;
+use crate::state::*;
+use crate::theme;
+use crate::widgets::*;
+use egui::{Align, Align2, Color32, CursorIcon, Frame, Layout, Margin, Modifiers, Panel, RichText, ScrollArea, Sense, Stroke, Ui, pos2, vec2};
+use kurbo::Affine;
+use storycraft_core::page::Slot;
+use storycraft_core::*;
+
+impl StoryApp {
+    // --- Sélection -------------------------------------------------------------------------------
+
+    /// Plans sélectionnés, dans l'ordre du projet ; à défaut, le plan actif.
+    pub fn selected_shots(&self) -> Vec<u64> {
+        let on = |id: &u64| self.shot_sel.contains(id) || self.active == Some(*id);
+        self.project.shots.iter().map(|s| s.id).filter(on).collect()
+    }
+
+    /// Change de plan actif sans toucher à la sélection de plans.
+    fn focus_shot(&mut self, id: u64) {
+        let keep = std::mem::take(&mut self.shot_sel);
+        self.activate(Some(id));
+        self.shot_sel = keep;
+    }
+
+    /// Clic sur un plan : Cmd ajoute ou retire, Maj étend depuis le plan actif.
+    pub fn click_shot(&mut self, i: usize, m: Modifiers) {
+        let Some(id) = self.project.shots.get(i).map(|s| s.id) else { return };
+        if m.shift
+            && let Some(a) = self.active_index()
+        {
+            let (lo, hi) = (a.min(i), a.max(i));
+            self.shot_sel = self.project.shots[lo..=hi].iter().map(|s| s.id).collect();
+        } else if m.command {
+            self.shot_sel = self.selected_shots();
+            if !self.shot_sel.contains(&id) {
+                self.shot_sel.push(id);
+                self.focus_shot(id);
+            } else if self.shot_sel.len() > 1 {
+                self.shot_sel.retain(|s| *s != id);
+                if self.active == Some(id) {
+                    self.focus_shot(self.shot_sel[0]);
+                }
+            }
+        } else {
+            self.activate(Some(id));
+        }
+    }
+
+    // --- Actions ---------------------------------------------------------------------------------
+
+    pub fn delete_shots(&mut self) {
+        let ids = self.selected_shots();
+        let Some(first) = self.project.shots.iter().position(|s| ids.contains(&s.id)) else { return };
+        let next = self.mutate("", |p| {
+            p.shots.retain(|s| !ids.contains(&s.id));
+            if p.shots.is_empty() {
+                p.add_shot(0);
+            }
+            p.shots[first.min(p.shots.len() - 1)].id
+        });
+        self.activate(Some(next));
+        if ids.len() > 1 {
+            self.toast(tn!(ids.len(), "{n} plan supprimé.", "{n} plans supprimés."));
+        }
+    }
+
+    pub fn duplicate_shots(&mut self) {
+        let ids = self.selected_shots();
+        let Some(last) = self.project.shots.iter().rposition(|s| ids.contains(&s.id)) else { return };
+        // Les copies se suivent, après le dernier plan choisi.
+        let new = self.mutate("", |p| {
+            let seq = p.shots[last].seq;
+            let mut copies: Vec<Shot> = p.shots.iter().filter(|s| ids.contains(&s.id)).cloned().collect();
+            for s in &mut copies {
+                (s.id, s.num, s.seq) = (p.id(), None, seq);
+                p.refresh_ids(&mut s.items);
+            }
+            let new: Vec<u64> = copies.iter().map(|s| s.id).collect();
+            p.shots.splice(last + 1..last + 1, copies);
+            new
+        });
+        if let Some(id) = new.first() {
+            self.activate(Some(*id));
+            self.shot_sel = new;
+        }
+    }
+
+    /// Décale les plans sélectionnés d'un cran.
+    pub fn shift_shots(&mut self, down: bool) {
+        let ids = self.selected_shots();
+        let at: Vec<usize> = ids.iter().filter_map(|id| self.project.shot_index(*id)).collect();
+        let (Some(first), Some(last)) = (at.first().copied(), at.last().copied()) else { return };
+        let (to, over) = if down { (last + 2, last + 1) } else { (first.saturating_sub(1), first.wrapping_sub(1)) };
+        let Some(hint) = self.project.shots.get(over).map(|s| s.seq) else { return };
+        self.drop_shots(&ids, to, Some(hint));
+    }
+
+    pub fn drop_shots(&mut self, ids: &[u64], to: usize, hint: Option<Option<u64>>) {
+        let mut p = self.project.clone();
+        p.move_shots(ids, to, hint);
+        p.fix_sequences();
+        if p != self.project {
+            self.mutate("", |q| *q = p);
+        }
+    }
+
+    // --- Liste -----------------------------------------------------------------------------------
+
+    pub fn shots_panel(&mut self, ui: &mut Ui) {
+        Panel::left("shots").default_size(172.0).size_range(130.0..=280.0).resizable(true).frame(Frame::new().fill(theme::PANEL).inner_margin(Margin::symmetric(8, 8))).show(ui, |ui| {
+            let ctx = ui.ctx().clone();
+            ui.horizontal(|ui| {
+                let n = self.selected_shots().len();
+                let title = if n > 1 { tf!("Plans ({n})", n = n) } else { tr("Plans").into() };
+                ui.label(RichText::new(title).font(theme::semibold(12.5)));
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    ui.spacing_mut().item_spacing.x = 0.0;
+                    for (icon, c) in [("trash-2", Cmd::DeleteShot), ("copy", Cmd::DuplicateShot), ("sc-sequence", Cmd::NewSequence), ("plus", Cmd::AddShot)] {
+                        if self.icon_button_at(ui, icon, vec2(21.0, 24.0), 14.0, false, crate::commands::label(&c)).clicked() {
+                            self.run(&ctx, c);
+                        }
+                    }
+                });
+            });
+            divider(ui);
+            ScrollArea::vertical().id_salt("shots").auto_shrink(false).show(ui, |ui| {
+                ui.spacing_mut().item_spacing.y = 4.0;
+                let w = ui.available_width() - 4.0;
+                let mut i = 0;
+                while i < self.project.shots.len() {
+                    if self.project.opens_sequence(i) {
+                        self.sequence_row(ui, i, w);
+                    } else if i > 0 && self.project.shots[i].seq.is_none() && self.project.shots[i - 1].seq.is_some() {
+                        faint(ui, tr("Hors séquence"));
+                    }
+                    self.shot_tile(ui, i, w);
+                    i += 1;
+                }
+            });
+        });
+    }
+
+    /// En-tête de séquence : nom, durée ; se glisse pour déplacer tous ses plans.
+    fn sequence_row(&mut self, ui: &mut Ui, i: usize, w: f32) {
+        let Some(rank) = self.project.sequence_rank(i) else { return };
+        let seq = self.project.sequences[rank].clone();
+        let (r, resp) = ui.allocate_exact_size(vec2(w, 24.0), Sense::click_and_drag());
+        let members: Vec<u64> = self.project.shots.iter().filter(|s| s.seq == Some(seq.id)).map(|s| s.id).collect();
+        if let Some((id, mut text)) = self.seq_rename.clone()
+            && id == seq.id
+        {
+            let e = ui.put(r, egui::TextEdit::singleline(&mut text).id(egui::Id::unique(("seq-name", id))).hint_text(tr("Nom de la séquence")));
+            let done = e.lost_focus();
+            if !e.has_focus() && !done {
+                e.request_focus();
+            }
+            if done {
+                self.seq_rename = None;
+                if text.trim() != seq.name && !ui.input(|i| i.key_pressed(egui::Key::Escape)) {
+                    self.mutate("", |p| p.sequence_mut(id).into_iter().for_each(|s| s.name = text.trim().into()));
+                }
+            } else {
+                self.seq_rename = Some((id, text));
+            }
+            return;
+        }
+        ui.painter().rect_filled(r, 5.0, if resp.hovered() { theme::HOVER } else { theme::SUNKEN });
+        let t = self.project.sequence_seconds(seq.id);
+        let dur = if t > 0.0 { format_duration(t, i18n::ui()) } else { String::new() };
+        let g = ui.painter().layout_no_wrap(dur.clone(), egui::FontId::proportional(11.0), theme::FAINT);
+        let inner = r.shrink2(vec2(6.0, 0.0));
+        let title = match seq.name.trim() {
+            "" => self.project.sequence_title(rank, i18n::ui()),
+            n => format!("{}. {n}", rank + 1),
+        };
+        let left = egui::Rect::from_min_max(inner.min, pos2(inner.max.x - g.size().x - 6.0, inner.max.y));
+        text_in(ui, left, &title, 12.0, theme::ACCENT, Align2::LEFT_CENTER);
+        text_in(ui, inner, &dur, 11.0, theme::FAINT, Align2::RIGHT_CENTER);
+        let label = self.project.sequence_title(rank, i18n::ui());
+        resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, &label));
+        if resp.double_clicked() {
+            self.seq_rename = Some((seq.id, seq.name.clone()));
+        } else if resp.clicked() {
+            self.focus_shot(members[0]);
+            self.shot_sel = members.clone();
+            self.reveal_shot(members[0]);
+        }
+        if resp.drag_started() {
+            resp.dnd_set_drag_payload(Payload::Shots(members.clone()));
+        }
+        if resp.dragged() {
+            ui.ctx().set_cursor_icon(CursorIcon::Grabbing);
+        }
+        resp.context_menu(|ui| {
+            if ui.button(tr("Renommer")).clicked() {
+                self.seq_rename = Some((seq.id, seq.name.clone()));
+                ui.close();
+            }
+            if ui.button(tr("Sélectionner ses plans")).clicked() {
+                self.focus_shot(members[0]);
+                self.shot_sel = members.clone();
+                ui.close();
+            }
+            if ui.button(tr("Retirer la séquence")).on_hover_text(tr("Les plans restent.")).clicked() {
+                self.mutate("", |p| p.dissolve_sequence(seq.id));
+                ui.close();
+            }
+        });
+        resp.on_hover_text(tr("Double-clic pour renommer, glisser pour déplacer la séquence"));
+    }
+
+    fn shot_tile(&mut self, ui: &mut Ui, i: usize, w: f32) {
+        let Some(shot) = self.project.shots.get(i).cloned() else { return };
+        let ratio = self.project.setup.ratio.value() as f32;
+        let (tw, th) = {
+            let tw = w - 8.0;
+            let th = (tw / ratio).min(110.0);
+            (th * ratio, th)
+        };
+        let (r, resp) = ui.allocate_exact_size(vec2(w, th + 26.0), Sense::click_and_drag());
+        let active = self.active == Some(shot.id);
+        let picked = self.shot_sel.contains(&shot.id);
+        let number = self.project.shot_number(i);
+        if ui.is_rect_visible(r) {
+            if active || picked || resp.hovered() {
+                ui.painter().rect_filled(r, 6.0, if active || picked { theme::SELECTED } else { theme::HOVER });
+            }
+            let f = egui::Rect::from_min_size(pos2(r.center().x - tw / 2.0, r.min.y + 4.0), vec2(tw, th));
+            ui.painter().rect_filled(f, 2.0, Color32::WHITE);
+            let m = Affine::scale(tw as f64 / storycraft_core::FRAME_W);
+            let tex = self.thumb(ui.ctx(), format!("shot-{}", shot.id), &shot.items, m, tw as f64, th as f64);
+            ui.painter().image(tex, f, egui::Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)), Color32::WHITE);
+            ui.painter().rect_stroke(f, 2.0, Stroke::new(1.0, if active || picked { theme::ACCENT } else { theme::BORDER }), egui::StrokeKind::Outside);
+            let lr = egui::Rect::from_min_max(pos2(r.min.x + 6.0, f.max.y + 2.0), r.max - vec2(6.0, 2.0));
+            text_in(ui, lr, &tf!("Plan {n}", n = number), 12.0, theme::TEXT, Align2::LEFT_CENTER);
+            text_in(ui, lr, &display_duration(&shot.duree), 11.5, theme::FAINT, Align2::RIGHT_CENTER);
+        }
+        let label = tf!("Vignette plan {n}", n = number);
+        resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, &label));
+        if resp.clicked() {
+            let m = ui.input(|i| i.modifiers);
+            self.click_shot(i, m);
+            self.reveal_shot(shot.id);
+        }
+        if resp.drag_started() {
+            let ids = if picked { self.selected_shots() } else { vec![shot.id] };
+            resp.dnd_set_drag_payload(Payload::Shots(ids));
+        }
+        if resp.dragged() {
+            ui.ctx().set_cursor_icon(CursorIcon::Grabbing);
+        }
+        if let Some(h) = resp.dnd_hover_payload::<Payload>()
+            && let Payload::Shots(ids) = &*h
+            && let Some(p) = ui.input(|i| i.pointer.hover_pos())
+        {
+            let after = p.y > r.center().y;
+            ui.painter().hline(r.x_range(), if after { r.max.y + 2.0 } else { r.min.y - 2.0 }, Stroke::new(2.5, theme::ACCENT));
+            if resp.dnd_release_payload::<Payload>().is_some() {
+                self.drop_shots(ids, i + after as usize, Some(shot.seq));
+            }
+        }
+        if resp.secondary_clicked() && !picked {
+            self.activate(Some(shot.id));
+        }
+        resp.context_menu(|ui| self.shot_menu(ui, i));
+    }
+
+    fn shot_menu(&mut self, ui: &mut Ui, i: usize) {
+        let ctx = ui.ctx().clone();
+        if ui.button(tr("Dupliquer")).clicked() {
+            self.duplicate_shots();
+            ui.close();
+        }
+        if ui.button(tr("Insérer un plan avant")).clicked() {
+            self.add_shot(i);
+            ui.close();
+        }
+        if ui.button(tr("Insérer un plan après")).clicked() {
+            self.add_shot(i + 1);
+            ui.close();
+        }
+        ui.separator();
+        ui.menu_button(tr("Séquence"), |ui| {
+            if let Some(q) = self.sequence_choices(ui, None) {
+                let ids = self.selected_shots();
+                self.mutate("", |p| p.assign_sequence(&ids, q));
+                ui.close();
+            }
+            if ui.button(tr("Nouvelle séquence…")).clicked() {
+                self.run(&ctx, Cmd::NewSequence);
+                ui.close();
+            }
+        });
+        ui.separator();
+        if ui.button(tr("Supprimer")).clicked() {
+            self.delete_shots();
+            ui.close();
+        }
+    }
+
+    /// Séquences existantes et « Aucune » ; renvoie celle choisie.
+    fn sequence_choices(&self, ui: &mut Ui, current: Option<Option<u64>>) -> Option<Option<u64>> {
+        let mut pick = None;
+        if ui.selectable_label(current == Some(None), tr("Aucune")).clicked() {
+            pick = Some(None);
+        }
+        for (k, s) in self.project.sequences.iter().enumerate() {
+            if ui.selectable_label(current == Some(Some(s.id)), self.project.sequence_title(k, i18n::ui())).clicked() {
+                pick = Some(Some(s.id));
+            }
+        }
+        pick
+    }
+
+    // --- Onglet « Plan » -------------------------------------------------------------------------
+
+    pub fn shot_panel(&mut self, ui: &mut Ui) {
+        let Some(i) = self.active_index() else {
+            faint(ui, tr("Sélectionne un plan."));
+            return;
+        };
+        let ids = self.selected_shots();
+        if ids.len() > 1 {
+            return self.many_shots_panel(ui, &ids);
+        }
+        let shot = self.project.shots[i].clone();
+        ui.horizontal(|ui| {
+            ui.label(tr("Plan n°"));
+            let mut num = self.project.shot_number(i);
+            if ui.add(egui::TextEdit::singleline(&mut num).id(egui::Id::unique(("shot-num", shot.id))).desired_width(52.0)).changed() {
+                self.set_slot(&Slot::Num(shot.id), num);
+            }
+            let mut auto = shot.num.is_none();
+            if ui.checkbox(&mut auto, tr("Auto")).on_hover_text(tr("Suit l'ordre des plans")).changed() {
+                let keep = self.project.shot_number(i);
+                self.mutate("", |p| p.shots[i].num = if auto { None } else { Some(keep) });
+            }
+        });
+        ui.horizontal(|ui| {
+            ui.label(tr("Durée"));
+            let mut d = shot.duree.clone();
+            if ui.add(egui::TextEdit::singleline(&mut d).id(egui::Id::unique(("shot-dur", shot.id))).hint_text(tr("ex. 3 s")).desired_width(90.0)).changed() {
+                self.set_slot(&Slot::Duration(shot.id), d.clone());
+            }
+            if !d.trim().is_empty() && parse_duration(&d).is_none() {
+                ui.label(RichText::new(tr("durée non reconnue")).color(theme::WARN).size(11.5));
+            }
+        });
+        self.sequence_field(ui, &ids);
+        divider(ui);
+        let w = ui.available_width();
+        for f in self.project.setup.fields.clone() {
+            field_label(ui, &f);
+            let mut v = shot.value(&f.id).to_string();
+            let options: &[String] = if f.kind == FieldKind::List { &f.options } else { &[] };
+            if suggest(ui, egui::Id::unique(("shot-field", shot.id, &f.id)), &mut v, options, w - 8.0, "") {
+                self.set_slot(&Slot::Field(shot.id, f.id.clone()), v);
+            }
+        }
+    }
+
+    fn sequence_field(&mut self, ui: &mut Ui, ids: &[u64]) {
+        let ctx = ui.ctx().clone();
+        let of = |id: &u64| self.project.shot(*id).and_then(|s| s.seq);
+        let first = of(&ids[0]);
+        let current = ids.iter().all(|id| of(id) == first).then_some(first);
+        let text = match current {
+            None => tr("valeurs multiples").to_string(),
+            Some(None) => tr("Aucune").into(),
+            Some(Some(q)) => self.project.sequences.iter().position(|s| s.id == q).map_or(String::new(), |k| self.project.sequence_title(k, i18n::ui())),
+        };
+        ui.horizontal(|ui| {
+            ui.label(tr("Séquence"));
+            let mut pick = None;
+            let mut new = false;
+            egui::ComboBox::from_id_salt("shot-seq").width((ui.available_width() - 12.0).max(80.0)).truncate().selected_text(text).show_ui(ui, |ui| {
+                pick = self.sequence_choices(ui, current);
+                ui.separator();
+                new = ui.selectable_label(false, tr("Nouvelle séquence…")).clicked();
+            });
+            if let Some(q) = pick.filter(|q| current != Some(*q)) {
+                self.mutate("", |p| p.assign_sequence(ids, q));
+            }
+            if new {
+                self.run(&ctx, Cmd::NewSequence);
+            }
+        });
+    }
+
+    /// Plusieurs plans : chaque champ modifié l'est dans tous.
+    fn many_shots_panel(&mut self, ui: &mut Ui, ids: &[u64]) {
+        ui.label(RichText::new(tn!(ids.len(), "{n} plan sélectionné", "{n} plans sélectionnés")).font(theme::semibold(13.0)));
+        let total: f64 = ids.iter().filter_map(|id| self.project.shot(*id)).map(|s| s.seconds()).sum();
+        faint(ui, &tf!("Durée totale : {d}", d = format_duration(total, i18n::ui())));
+        faint(ui, tr("Une modification s'applique à tous ces plans."));
+        ui.add_space(4.0);
+        ui.horizontal(|ui| {
+            ui.label(tr("Durée"));
+            let (mut d, mixed) = self.common(ids, |s| s.duree.as_str());
+            let e = egui::TextEdit::singleline(&mut d).id(egui::Id::unique("many-dur")).hint_text(if mixed { tr("valeurs multiples") } else { tr("ex. 3 s") });
+            if ui.add(e.desired_width(120.0)).changed() {
+                self.mutate("type:many-dur", |p| p.shots.iter_mut().filter(|s| ids.contains(&s.id)).for_each(|s| s.duree = d.clone()));
+            }
+        });
+        self.sequence_field(ui, ids);
+        divider(ui);
+        let w = ui.available_width();
+        for f in self.project.setup.fields.clone() {
+            let (mut v, mixed) = self.common(ids, |s| s.value(&f.id));
+            let mut changed = false;
+            ui.horizontal(|ui| {
+                field_label(ui, &f);
+                // Des valeurs différentes s'affichent vides : il faut pouvoir les effacer quand même.
+                if mixed && self.icon_button(ui, "x", 10.0, false, &tf!("Effacer {champ} dans ces plans", champ = f.label)).clicked() {
+                    changed = true;
+                }
+            });
+            let options: &[String] = if f.kind == FieldKind::List { &f.options } else { &[] };
+            changed |= suggest(ui, egui::Id::unique(("many-field", &f.id)), &mut v, options, w - 8.0, if mixed { tr("valeurs multiples") } else { "" });
+            if changed {
+                self.mutate(&format!("type:many-{}", f.id), |p| p.shots.iter_mut().filter(|s| ids.contains(&s.id)).for_each(|s| s.set_value(&f.id, v.clone())));
+            }
+        }
+    }
+
+    /// Valeur commune à des plans, vide si elle diffère (second résultat : `true`).
+    fn common(&self, ids: &[u64], get: impl Fn(&Shot) -> &str) -> (String, bool) {
+        let mut all = ids.iter().filter_map(|id| self.project.shot(*id)).map(get);
+        let first = all.next().unwrap_or_default().to_string();
+        if all.all(|v| v == first) { (first, false) } else { (String::new(), true) }
+    }
+}
+
+fn field_label(ui: &mut Ui, f: &FieldDef) {
+    ui.horizontal(|ui| {
+        ui.label(RichText::new(&f.label).color(theme::FAINT).size(12.0));
+        if !f.visible {
+            ui.label(RichText::new(tr("(masqué)")).color(theme::DISABLED).size(11.0));
+        }
+    });
+}

@@ -12,13 +12,13 @@ impl StoryApp {
     pub fn run(&mut self, ctx: &egui::Context, cmd: Cmd) {
         let needs_project = !matches!(
             cmd,
-            Cmd::New | Cmd::Open | Cmd::OpenRecent(_) | Cmd::ClearRecent | Cmd::ToggleAutosave | Cmd::Quit | Cmd::Shortcuts | Cmd::Agents | Cmd::About
+            Cmd::New | Cmd::Open | Cmd::OpenRecent(_) | Cmd::ClearRecent | Cmd::ToggleAutosave | Cmd::ToggleSnap | Cmd::Settings | Cmd::Quit | Cmd::Shortcuts | Cmd::Agents | Cmd::About
         );
         if needs_project && !self.open {
             return;
         }
         match cmd {
-            Cmd::New => self.dialogs.push(Dialog::NewProject { template: 0 }),
+            Cmd::New => self.new_dialog(None),
             Cmd::Open => self.guard(After::Open),
             Cmd::OpenRecent(i) => {
                 if let Some(p) = self.settings.recent.get(i).cloned() {
@@ -42,12 +42,13 @@ impl StoryApp {
             }
             Cmd::ImportImage => {
                 let exts = ["png", "jpg", "jpeg", "webp", "gif", "bmp", "tif", "tiff"];
-                if let Some(p) = self.dialog().add_filter("Image", &exts).pick_file() {
+                if let Some(p) = self.dialog().add_filter(tr("Image"), &exts).pick_file() {
                     self.remember_dir(&p);
                     self.import_image_path(&p, None);
                 }
             }
-            Cmd::ExportPdf => self.export_pdf(),
+            Cmd::Export => self.export_dialog(),
+            Cmd::Settings => self.settings_dialog(crate::settings::Page::General),
             Cmd::Quit => self.guard(After::Quit),
             Cmd::Undo => self.undo(),
             Cmd::Redo => self.redo(),
@@ -91,7 +92,7 @@ impl StoryApp {
             Cmd::RotateMinus90 => self.rotate_selection(-std::f64::consts::FRAC_PI_2),
             Cmd::Crop => match self.selected_image() {
                 Some(id) => self.crop = if self.crop == Some(id) { None } else { Some(id) },
-                None => self.toast("Sélectionne une image à recadrer."),
+                None => self.toast(tr("Sélectionne une image à recadrer.")),
             },
             Cmd::FillFrame => self.place_in_frame(true),
             Cmd::FitFrame => self.place_in_frame(false),
@@ -99,42 +100,38 @@ impl StoryApp {
                 self.settings.scale_strokes = !self.settings.scale_strokes;
                 let _ = self.settings.save();
             }
+            Cmd::Align(u, v) => self.align(u, v),
+            Cmd::Distribute(h) => self.distribute(h),
             Cmd::SavePreset => {
                 if self.selection.is_empty() {
-                    self.toast("Sélectionne d'abord un ou plusieurs objets.");
+                    self.toast(tr("Sélectionne d'abord un ou plusieurs objets."));
                 } else {
                     let text = self.selected_nodes().first().map(|n| n.name.clone()).unwrap_or_default();
-                    self.dialogs.push(Dialog::Name { title: "Enregistrer comme preset", text, what: NameWhat::Preset, focus: true });
+                    self.dialogs.push(Dialog::Name { title: tr("Enregistrer comme preset"), text, what: NameWhat::Preset, focus: true });
                 }
             }
             Cmd::AddShot => {
                 let at = self.active_index().map_or(self.project.shots.len(), |i| i + 1);
                 self.add_shot(at);
             }
-            Cmd::DuplicateShot => {
-                if let Some(i) = self.active_index() {
-                    let id = self.mutate("", |p| p.duplicate_shot(i));
-                    self.activate(id);
+            Cmd::DuplicateShot => self.duplicate_shots(),
+            Cmd::DeleteShot => self.delete_shots(),
+            Cmd::ShotUp => self.shift_shots(false),
+            Cmd::ShotDown => self.shift_shots(true),
+            Cmd::SelectAllShots => self.shot_sel = self.project.shots.iter().map(|s| s.id).collect(),
+            Cmd::NewSequence => {
+                if !self.selected_shots().is_empty() {
+                    let title = tr("Nouvelle séquence");
+                    self.dialogs.push(Dialog::Name { title, text: String::new(), what: NameWhat::Sequence, focus: true });
                 }
             }
-            Cmd::DeleteShot => {
-                if let Some(i) = self.active_index() {
-                    self.delete_shot(i);
-                }
-            }
-            Cmd::ShotUp => {
-                if let Some(i) = self.active_index().filter(|i| *i > 0) {
-                    self.mutate("", |p| p.move_shot(i, i - 1));
-                }
-            }
-            Cmd::ShotDown => {
-                if let Some(i) = self.active_index().filter(|i| i + 1 < self.project.shots.len()) {
-                    self.mutate("", |p| p.move_shot(i, i + 2));
-                }
-            }
+            Cmd::DissolveSequence => match self.active_shot().and_then(|s| s.seq) {
+                Some(id) => self.mutate("", |p| p.dissolve_sequence(id)),
+                None => self.toast(tr("Ce plan n'est dans aucune séquence.")),
+            },
             Cmd::AutoNumber => {
                 self.mutate("", |p| p.shots.iter_mut().for_each(|s| s.num = None));
-                self.toast("Tous les plans sont renumérotés.");
+                self.toast(tr("Tous les plans sont renumérotés."));
             }
             Cmd::Orientation(o) => {
                 if self.project.setup.orientation != o {
@@ -166,7 +163,7 @@ impl StoryApp {
                 }
             }
             Cmd::SaveTemplate => {
-                self.dialogs.push(Dialog::Name { title: "Enregistrer comme modèle", text: String::new(), what: NameWhat::Template, focus: true })
+                self.dialogs.push(Dialog::Name { title: tr("Enregistrer comme modèle"), text: String::new(), what: NameWhat::Template, focus: true })
             }
             Cmd::Fields => {
                 self.show_panels = true;
@@ -181,20 +178,24 @@ impl StoryApp {
             }
             Cmd::PrevPage => self.goto_page(self.current_page.saturating_sub(1)),
             Cmd::NextPage => self.goto_page(self.current_page + 1),
+            Cmd::ToggleSnap => {
+                self.settings.snap = !self.settings.snap;
+                let _ = self.settings.save();
+            }
             Cmd::TogglePanels => self.show_panels = !self.show_panels,
             Cmd::ToggleShots => self.show_shots = !self.show_shots,
             Cmd::Shortcuts => self.dialogs.push(Dialog::Shortcuts),
-            Cmd::Agents => self.agents_dialog(),
+            Cmd::Agents => self.settings_dialog(crate::settings::Page::Agents),
             Cmd::About => self.dialogs.push(Dialog::About),
         }
         ctx.request_repaint();
     }
 
     pub fn apply_template(&mut self, t: &store::Template) {
-        let s = t.setup.clone();
+        let s = self.settings.setup(t, self.project.lang);
         self.mutate("", |p| p.apply_setup(s));
         self.fit = true;
-        self.toast(format!("Modèle « {} » appliqué.", t.name));
+        self.toast(tf!("Modèle « {nom} » appliqué.", nom = t.name));
     }
 
     // --- Plans -----------------------------------------------------------------------------------
@@ -206,6 +207,7 @@ impl StoryApp {
         self.project.shot_index(self.active?)
     }
     pub fn activate(&mut self, id: Option<u64>) {
+        self.shot_sel = id.into_iter().collect();
         if self.active != id {
             self.active = id;
             self.selection.clear();
@@ -218,17 +220,6 @@ impl StoryApp {
         self.activate(Some(id));
         self.reveal_shot(id);
     }
-    pub fn delete_shot(&mut self, i: usize) {
-        let next = self.mutate("", |p| {
-            p.shots.remove(i);
-            if p.shots.is_empty() {
-                p.add_shot(0);
-            }
-            p.shots[i.min(p.shots.len() - 1)].id
-        });
-        self.activate(Some(next));
-    }
-
     // --- Sélection -------------------------------------------------------------------------------
 
     pub fn selected_nodes(&self) -> Vec<&Node> {
@@ -297,16 +288,70 @@ impl StoryApp {
         self.transform_selection("", a, RotChange::Add(r));
     }
 
-    /// Aligne la sélection dans la case : `u`, `v` de 0 à 1, ou `None` pour ne pas bouger l'axe.
+    /// Aligne les objets entre eux s'il y en a plusieurs, sinon dans la case. `u`, `v` de 0 à 1, ou `None`
+    /// pour ne pas bouger l'axe.
     pub fn align(&mut self, u: Option<f64>, v: Option<f64>) {
-        let f = self.project.frame_rect();
-        let Some(s) = self.active_shot() else { return };
-        let Some(r) = self.selection.iter().filter_map(|id| find(&s.items, *id)?.bounds()).reduce(|a, b| a.union(b)) else { return };
-        let d = Vec2::new(
-            u.map_or(0.0, |u| (f.width() - r.width()) * u - r.x0),
-            v.map_or(0.0, |v| (f.height() - r.height()) * v - r.y0),
-        );
-        self.transform_selection("", Affine::translate(d), RotChange::Keep);
+        let boxes = self.selected_boxes();
+        let Some(all) = boxes.iter().map(|b| b.1).reduce(|a, b| a.union(b)) else { return };
+        let to = if boxes.len() > 1 && !self.align_frame { all } else { self.project.frame_rect() };
+        // Dans la case, plusieurs objets se déplacent d'un bloc.
+        let block = self.align_frame.then_some(all);
+        let moves: Vec<(NodeId, Vec2)> = boxes
+            .into_iter()
+            .map(|(id, b)| {
+                let r = block.unwrap_or(b);
+                let d = Vec2::new(
+                    u.map_or(0.0, |u| to.x0 + (to.width() - r.width()) * u - r.x0),
+                    v.map_or(0.0, |v| to.y0 + (to.height() - r.height()) * v - r.y0),
+                );
+                (id, d)
+            })
+            .collect();
+        self.move_each(&moves);
+    }
+
+    /// Répartit les objets à intervalles égaux entre les deux extrêmes.
+    pub fn distribute(&mut self, horizontal: bool) {
+        let mut boxes = self.selected_boxes();
+        if boxes.len() < 3 {
+            return self.toast(tr("Sélectionne au moins trois objets à répartir."));
+        }
+        let span = |r: &Rect| if horizontal { (r.x0, r.x1) } else { (r.y0, r.y1) };
+        boxes.sort_by(|a, b| (span(&a.1).0 + span(&a.1).1).total_cmp(&(span(&b.1).0 + span(&b.1).1)));
+        let start = span(&boxes[0].1).0;
+        let end = span(&boxes[boxes.len() - 1].1).1;
+        let sizes: f64 = boxes.iter().map(|b| span(&b.1).1 - span(&b.1).0).sum();
+        let gap = (end - start - sizes) / (boxes.len() - 1) as f64;
+        let mut at = start;
+        let moves: Vec<(NodeId, Vec2)> = boxes
+            .iter()
+            .map(|(id, b)| {
+                let d = at - span(b).0;
+                at += span(b).1 - span(b).0 + gap;
+                (*id, if horizontal { Vec2::new(d, 0.0) } else { Vec2::new(0.0, d) })
+            })
+            .collect();
+        self.move_each(&moves);
+    }
+
+    /// Objets sélectionnés et leur étendue, sans les descendants d'objets sélectionnés.
+    fn selected_boxes(&self) -> Vec<(NodeId, Rect)> {
+        self.ordered_selection().iter().filter_map(|n| Some((n.id, n.bounds()?))).collect()
+    }
+
+    fn move_each(&mut self, moves: &[(NodeId, Vec2)]) {
+        let Some(a) = self.active else { return };
+        if moves.iter().all(|m| m.1.hypot() < 1e-6) {
+            return;
+        }
+        self.mutate("", |p| {
+            let Some(s) = p.shot_mut(a) else { return };
+            for (id, d) in moves {
+                if let Some(n) = find_mut(&mut s.items, *id).filter(|n| !n.locked) {
+                    n.translate(*d);
+                }
+            }
+        });
     }
 
     pub fn delete_selection(&mut self) {
@@ -406,7 +451,7 @@ impl StoryApp {
         let Some(a) = self.active else { return };
         let nodes = self.ordered_selection();
         if nodes.len() < 2 {
-            self.toast("Sélectionne au moins deux objets à grouper.");
+            self.toast(tr("Sélectionne au moins deux objets à grouper."));
             return;
         }
         let sel = self.selection.clone();
@@ -422,7 +467,7 @@ impl StoryApp {
                 remove(&mut s.items, id);
             }
             let pos = after.iter().find_map(|id| s.items.iter().position(|n| n.id == *id)).unwrap_or(s.items.len());
-            let mut g = Node::group("Groupe", nodes);
+            let mut g = Node::group(tr("Groupe"), nodes);
             g.id = gid;
             s.items.insert(pos, g);
             Some(gid)
@@ -581,7 +626,7 @@ impl StoryApp {
         let res = std::fs::read(p).map_err(|e| e.to_string()).and_then(|b| self.assets.import(&b));
         let key = match res {
             Ok(k) => k,
-            Err(e) => return self.error("Import impossible", e),
+            Err(e) => return self.error(tr("Import impossible"), e),
         };
         if let Some((shot, _)) = pos.and_then(|p| self.frame_at(p)) {
             self.activate(Some(shot));
@@ -595,7 +640,7 @@ impl StoryApp {
         let (w, h) = (a.w as f64, a.h as f64);
         let mut body = ImageBody { asset: key.into(), w, h, m: Affine::IDENTITY, crop: Rect::new(0.0, 0.0, w, h) };
         cover(&mut body, self.project.frame_rect());
-        let n = Node::new(if name.is_empty() { "Image" } else { name }, Kind::Image(body));
+        let n = Node::new(if name.is_empty() { tr("Image") } else { name }, Kind::Image(body));
         self.insert(vec![n]);
         // Une image de fond passe sous les dessins déjà présents.
         let id = self.selection.clone();
@@ -635,7 +680,7 @@ impl StoryApp {
 
     pub fn preset_nodes(&self, r: &PresetRef) -> Option<(String, Vec<Node>)> {
         match r {
-            PresetRef::Builtin(i) => presets::library().get(*i).map(|p| (p.name.clone(), p.nodes.clone())),
+            PresetRef::Builtin(i) => presets::library().get(*i).map(|p| (p.label(i18n::ui()).to_string(), p.nodes_in(i18n::ui(), self.project.lang))),
             PresetRef::User(i) => self.user_presets.get(*i).map(|p| (p.1.name.clone(), p.1.nodes.clone())),
         }
     }
@@ -663,15 +708,15 @@ impl StoryApp {
             n.translate(-b.center().to_vec2());
             n.walk_mut(&mut |n| n.id = 0);
         }
-        let name = if name.trim().is_empty() { "Sans nom".to_string() } else { name.trim().to_string() };
+        let name = if name.trim().is_empty() { tr("Sans nom").to_string() } else { name.trim().to_string() };
         match store::save_user_preset(&store::UserPreset::new(name.clone(), nodes, &self.assets)) {
             Ok(_) => {
                 self.reload_libraries();
                 self.preset_cat = Some(presets::CATEGORIES.len());
                 self.lower = LowerTab::Presets;
-                self.toast(format!("Preset « {name} » enregistré."));
+                self.toast(tf!("Preset « {nom} » enregistré.", nom = name));
             }
-            Err(e) => self.error("Enregistrement impossible", e),
+            Err(e) => self.error(tr("Enregistrement impossible"), e),
         }
     }
 
@@ -688,7 +733,7 @@ impl StoryApp {
         }
         self.activate(Some(p.shot));
         let tool = self.tool;
-        self.insert(vec![Node::path("Tracé", vec![SubPath { anchors: p.anchors, closed }], style)]);
+        self.insert(vec![Node::path(tr("Tracé"), vec![SubPath { anchors: p.anchors, closed }], style)]);
         self.tool = tool;
     }
 

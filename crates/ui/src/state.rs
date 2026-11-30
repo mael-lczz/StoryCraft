@@ -1,6 +1,7 @@
 //! Petits états de l'interface.
 
 use egui::TextureHandle;
+use storycraft_core::export::ImageKind;
 use std::sync::Arc;
 use storycraft_core::page::{Page, Slot};
 use storycraft_core::*;
@@ -23,16 +24,16 @@ impl Tool {
     /// Nom, icône, touche, conseil de la barre d'aide.
     pub fn info(self) -> (&'static str, &'static str, &'static str, &'static str) {
         match self {
-            Tool::Select => ("Sélection", "dc-selection", "V", "**Clic** pour sélectionner | **Glisser** pour déplacer | **Double-clic** pour entrer dans un groupe, un texte ou une image | **Alt+Glisser** pour dupliquer"),
-            Tool::Direct => ("Sélection directe", "dc-direct", "A", "**Clic** sur un point pour le sélectionner | **Glisser** un point ou une poignée | **Double-clic** pour passer d'angle à courbe"),
-            Tool::Pen => ("Plume", "pen-tool", "P", "**Clic** pour un angle | **Glisser** pour une courbe | **Clic** sur le premier point pour fermer | **Entrée** ou **Échap** pour terminer"),
-            Tool::Line => ("Ligne", "dc-line", "\\", "**Glisser** pour tracer | **Maj** pour bloquer à 45°"),
-            Tool::Rect => ("Rectangle", "dc-rect", "M", "**Glisser** pour tracer | **Maj** pour un carré | **Alt** depuis le centre"),
-            Tool::Ellipse => ("Ellipse", "dc-ellipse", "L", "**Glisser** pour tracer | **Maj** pour un cercle | **Alt** depuis le centre"),
-            Tool::Polygon => ("Polygone", "dc-polygon", "O", "**Glisser** pour tracer | **Maj** pour un polygone régulier | nombre de côtés dans Propriétés"),
-            Tool::Text => ("Texte", "type", "T", "**Clic** pour écrire | **Échap** pour valider"),
-            Tool::Hand => ("Main", "hand", "H", "**Glisser** pour déplacer la vue | **Espace** pour l'utiliser depuis un autre outil"),
-            Tool::Zoom => ("Zoom", "zoom-in", "Z", "**Clic** pour agrandir | **Alt+Clic** pour réduire"),
+            Tool::Select => (tr("Sélection"), "dc-selection", "V", tr("**Clic** pour sélectionner | **Glisser** pour déplacer | **Double-clic** pour entrer dans un groupe, un texte ou une image | **Alt+Glisser** pour dupliquer")),
+            Tool::Direct => (tr("Sélection directe"), "dc-direct", "A", tr("**Clic** sur un point pour le sélectionner | **Glisser** un point ou une poignée | **Double-clic** pour passer d'angle à courbe")),
+            Tool::Pen => (tr("Plume"), "pen-tool", "P", tr("**Clic** pour un angle | **Glisser** pour une courbe | **Clic** sur le premier point pour fermer | **Entrée** ou **Échap** pour terminer")),
+            Tool::Line => (tr("Ligne"), "dc-line", "\\", tr("**Glisser** pour tracer | **Maj** pour bloquer à 45°")),
+            Tool::Rect => (tr("Rectangle"), "dc-rect", "M", tr("**Glisser** pour tracer | **Maj** pour un carré | **Alt** depuis le centre")),
+            Tool::Ellipse => (tr("Ellipse"), "dc-ellipse", "L", tr("**Glisser** pour tracer | **Maj** pour un cercle | **Alt** depuis le centre")),
+            Tool::Polygon => (tr("Polygone"), "dc-polygon", "O", tr("**Glisser** pour tracer | **Maj** pour un polygone régulier | nombre de côtés dans Propriétés")),
+            Tool::Text => (tr("Texte"), "type", "T", tr("**Clic** pour écrire | **Échap** pour valider")),
+            Tool::Hand => (tr("Main"), "hand", "H", tr("**Glisser** pour déplacer la vue | **Espace** pour l'utiliser depuis un autre outil")),
+            Tool::Zoom => (tr("Zoom"), "zoom-in", "Z", tr("**Clic** pour agrandir | **Alt+Clic** pour réduire")),
         }
     }
     pub const ALL: [Tool; 10] = [
@@ -101,6 +102,9 @@ pub struct PageKey {
     pub first: usize,
     pub pages: usize,
     pub total: f64,
+    pub lang: Lang,
+    /// Numéros et séquences dépendent des autres pages.
+    pub heads: Vec<(String, Option<String>)>,
     pub hide: Option<Slot>,
     pub hide_node: Option<NodeId>,
 }
@@ -159,14 +163,15 @@ pub enum PresetRef {
 #[derive(Clone, Debug, PartialEq)]
 pub enum Payload {
     Preset(PresetRef),
-    Shot(usize),
+    /// Plans déplacés ensemble, dans l'ordre du projet.
+    Shots(Vec<u64>),
     Field(usize),
     Layer(NodeId),
 }
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum After {
-    New(Box<Setup>),
+    New(Box<Project>),
     Open,
     OpenPath(std::path::PathBuf),
     Home,
@@ -180,14 +185,37 @@ pub enum Dialog {
     Shortcuts,
     About,
     Agents(Vec<crate::agents::Row>),
+    Settings(crate::settings::Page),
+    Export(ExportArgs),
     Confirm { title: String, text: String, ok: &'static str, what: ConfirmWhat },
-    NewProject { template: usize },
+    NewProject(Box<crate::newdoc::NewDoc>),
 }
 
 #[derive(Clone, Copy, PartialEq)]
 pub enum NameWhat {
     Template,
     Preset,
+    Sequence,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Format {
+    Pdf,
+    Image(ImageKind),
+    Csv,
+}
+
+/// Choix de la fenêtre d'export.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ExportArgs {
+    pub format: Format,
+    /// Pages du PDF : « 1-3, 5 » ; vide : toutes.
+    pub pages: String,
+    /// Images des seuls plans sélectionnés.
+    pub selected: bool,
+    /// Largeur des images, en pixels.
+    pub width: u32,
+    pub sep: char,
 }
 
 #[derive(Clone, PartialEq)]
@@ -195,4 +223,6 @@ pub enum ConfirmWhat {
     DeleteFile(std::path::PathBuf),
     DeleteField(usize),
     OverwriteTemplate(String),
+    /// Images à écrire dans un dossier qui en contient déjà de même nom.
+    OverwriteImages(std::path::PathBuf, ExportArgs),
 }

@@ -13,11 +13,13 @@ use std::path::PathBuf;
 use std::process::{Command, Stdio};
 use std::sync::mpsc::{Receiver, Sender, SyncSender, channel, sync_channel};
 use std::time::{Duration, Instant};
-use storycraft_core::store;
+use storycraft_core::{store, tf, tr};
 
 const CALL: Duration = Duration::from_secs(60);
 const LAUNCH: Duration = Duration::from_secs(20);
-const BUSY: &str = "StoryCraft ne répond pas : une boîte de dialogue ou un geste est peut-être en cours dans l'app. La demande est abandonnée.";
+fn busy() -> &'static str {
+    tr("StoryCraft ne répond pas : une boîte de dialogue ou un geste est peut-être en cours dans l'app. La demande est abandonnée.")
+}
 
 #[derive(Serialize, Deserialize, Clone)]
 struct Door {
@@ -127,9 +129,9 @@ fn serve(mut stream: TcpStream, secret: &str, tx: &Sender<Request>, wake: &(dyn 
     let res = match tx.send(req) {
         Ok(()) => {
             wake();
-            wait.recv_timeout(CALL + Duration::from_secs(1)).unwrap_or_else(|_| Err(BUSY.into()))
+            wait.recv_timeout(CALL + Duration::from_secs(1)).unwrap_or_else(|_| Err(busy().into()))
         }
-        Err(_) => Err("StoryCraft se ferme.".into()),
+        Err(_) => Err(tr("StoryCraft se ferme.").into()),
     };
     let out = match res {
         Ok(reply) => json!({"ok": reply.into_iter().map(|c| match c {
@@ -173,11 +175,11 @@ fn wait_for_app() -> Result<(TcpStream, String), String> {
         }
         std::thread::sleep(Duration::from_millis(100));
     }
-    Err("StoryCraft ne s'est pas ouvert. Demande à l'utilisateur de lancer l'app, puis réessaie.".into())
+    Err(tr("StoryCraft ne s'est pas ouvert. Demande à l'utilisateur de lancer l'app, puis réessaie.").into())
 }
 
 fn call(mut stream: TcpStream, token: &str, tool: &str, args: &Value) -> Result<Reply, String> {
-    let lost = |_| "La connexion avec StoryCraft a été coupée : vérifie l'état du projet avec get_project avant de recommencer.".to_string();
+    let lost = |_| tr("La connexion avec StoryCraft a été coupée : vérifie l'état du projet avec get_project avant de recommencer.").to_string();
     stream.set_read_timeout(Some(CALL + Duration::from_secs(5))).map_err(lost)?;
     write!(stream, "{token}\n{}\n", json!({"tool": tool, "args": args})).map_err(lost)?;
     let mut line = Vec::new();
@@ -211,5 +213,5 @@ fn launch() -> Result<(), String> {
     #[cfg(unix)]
     std::os::unix::process::CommandExt::process_group(&mut cmd, 0);
     cmd.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
-    cmd.spawn().map(|_| ()).map_err(|e| format!("StoryCraft n'a pas pu s'ouvrir : {e}"))
+    cmd.spawn().map(|_| ()).map_err(|e| tf!("StoryCraft n'a pas pu s'ouvrir : {e}", e = e))
 }

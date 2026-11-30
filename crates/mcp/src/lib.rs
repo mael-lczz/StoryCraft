@@ -15,27 +15,29 @@ pub use server::{Server, guard};
 pub use tools::{Content, Reply};
 
 use std::process::ExitCode;
+use storycraft_core::{i18n, store, tf, tr};
 
-/// `StoryCraft mcp [installer|retirer|etat]`.
+/// `StoryCraft mcp [install|remove|status]` ; les noms français d'origine restent acceptés.
 pub fn cli(args: &[String]) -> ExitCode {
+    i18n::set_ui(store::Settings::load().ui_lang());
     let res = match args.first().map(String::as_str) {
         None => Server::new(channel::Remote.into()).serve(std::io::stdin().lock(), std::io::stdout().lock()).map_err(|e| e.to_string()),
-        Some("--sans-fenetre") => {
+        Some("--headless" | "--sans-fenetre") => {
             let mut s = Session::default();
             Server::new(Box::new(move |name: &str, args: &serde_json::Value| tools::call(&mut s, name, args)))
                 .serve(std::io::stdin().lock(), std::io::stdout().lock())
                 .map_err(|e| e.to_string())
         }
-        Some("installer") => connect::exe().and_then(|exe| report(|a| if a.detected() { Some(a.connect(&exe).map(|()| "connecté")) } else { None })),
-        Some("retirer") => report(|a| a.command().map(|_| a.disconnect().map(|()| "retiré"))),
-        Some("etat") => report(|a| {
+        Some("install" | "installer") => connect::exe().and_then(|exe| report(|a| if a.detected() { Some(a.connect(&exe).map(|()| tr("connecté"))) } else { None })),
+        Some("remove" | "retirer") => report(|a| a.command().map(|_| a.disconnect().map(|()| tr("retiré")))),
+        Some("status" | "etat") => report(|a| {
             Some(Ok(match (a.detected(), a.command()) {
-                (_, Some(_)) => "connecté",
-                (true, None) => "détecté, pas connecté",
-                _ => "absent",
+                (_, Some(_)) => tr("connecté"),
+                (true, None) => tr("détecté, pas connecté"),
+                _ => tr("absent"),
             }))
         }),
-        Some(x) => Err(format!("« {x} » inconnu. Usage : StoryCraft mcp [installer|retirer|etat|--sans-fenetre]")),
+        Some(x) => Err(tf!("« {x} » inconnu. Usage : StoryCraft mcp [install|remove|status|--headless]", x = x)),
     };
     match res {
         Ok(()) => ExitCode::SUCCESS,
@@ -58,5 +60,5 @@ fn report(f: impl Fn(&connect::Agent) -> Option<Result<&'static str, String>>) -
             }
         }
     }
-    if failed { Err("certains agents n'ont pas pu être configurés.".into()) } else { Ok(()) }
+    if failed { Err(tr("certains agents n'ont pas pu être configurés.").into()) } else { Ok(()) }
 }

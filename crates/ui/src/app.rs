@@ -30,6 +30,10 @@ pub struct StoryApp {
     pub text_size: f64,
     pub sides: usize,
     pub active: Option<u64>,
+    /// Plans choisis dans la liste ; contient toujours le plan actif, ou rien.
+    pub shot_sel: Vec<u64>,
+    /// Aligner sur la case même avec plusieurs objets.
+    pub align_frame: bool,
     pub selection: Vec<NodeId>,
     /// Points sélectionnés à la sélection directe : (nœud, sous-tracé, index).
     pub anchors: Vec<(NodeId, usize, usize)>,
@@ -51,6 +55,8 @@ pub struct StoryApp {
     pub pages: HashMap<usize, PageCache>,
     pub zoom_changed: Option<Instant>,
     pub marquee: Option<kurbo::Rect>,
+    /// Repères de magnétisme du geste en cours.
+    pub guides: Vec<crate::snap::Guide>,
 
     pub icons: Icons,
     pub thumbs: HashMap<String, (Vec<Node>, f64, egui::TextureHandle)>,
@@ -66,6 +72,14 @@ pub struct StoryApp {
     pub user_templates: Vec<(PathBuf, Template)>,
     pub field_open: Option<String>,
     pub layer_rename: Option<(NodeId, String)>,
+    pub seq_rename: Option<(u64, String)>,
+    pub recents: crate::home::Recents,
+    /// Aperçus de la fenêtre « Nouveau projet ».
+    pub agent_rows: Vec<crate::agents::Row>,
+    /// Liste de suggestions ouverte dans les paramètres : (champ, texte).
+    pub settings_field: Option<(String, String)>,
+    pub export_args: Option<ExportArgs>,
+    pub preview: Option<(Project, egui::Vec2, egui::TextureHandle)>,
     pub dialogs: Vec<Dialog>,
     pub toast: Option<(String, Instant)>,
     pub last_change: Instant,
@@ -89,6 +103,8 @@ pub struct StoryApp {
 impl StoryApp {
     pub fn new(ctx: &Context, args: Vec<PathBuf>, native_menu: bool) -> Self {
         theme::install(ctx);
+        let settings = Settings::load();
+        i18n::set_ui(settings.ui_lang());
         let project = Project::default();
         let layout = storycraft_core::layout(&project.setup);
         let mut app = StoryApp {
@@ -101,12 +117,14 @@ impl StoryApp {
             open: false,
             rev: 1,
             history: History::default(),
-            settings: Settings::load(),
+            style: settings.style.clone(),
+            text_size: settings.text_size,
+            settings,
             tool: Tool::Select,
-            style: Style::default(),
-            text_size: 60.0,
             sides: 6,
             active: None,
+            shot_sel: Vec::new(),
+            align_frame: false,
             selection: Vec::new(),
             anchors: Vec::new(),
             drag: None,
@@ -124,6 +142,7 @@ impl StoryApp {
             pages: HashMap::new(),
             zoom_changed: None,
             marquee: None,
+            guides: Vec::new(),
             icons: Icons::default(),
             thumbs: HashMap::new(),
             tab: Tab::Properties,
@@ -138,6 +157,12 @@ impl StoryApp {
             user_templates: Vec::new(),
             field_open: None,
             layer_rename: None,
+            seq_rename: None,
+            recents: Default::default(),
+            agent_rows: Vec::new(),
+            settings_field: None,
+            export_args: None,
+            preview: None,
             dialogs: Vec::new(),
             toast: None,
             last_change: Instant::now(),
@@ -172,6 +197,14 @@ impl StoryApp {
         self.thumbs.retain(|k, _| !k.starts_with("user"));
     }
 
+    /// Change la langue de l'interface (`None` : celle du système).
+    pub fn set_ui_lang(&mut self, lang: Option<Lang>) {
+        self.settings.lang = lang;
+        let _ = self.settings.save();
+        i18n::set_ui(lang.unwrap_or_else(Lang::system));
+        self.reload_libraries();
+    }
+
     // --- Historique ------------------------------------------------------------------------------
 
     pub fn snapshot(&self) -> Snapshot {
@@ -201,6 +234,7 @@ impl StoryApp {
     pub fn mutate<R>(&mut self, key: &str, f: impl FnOnce(&mut Project) -> R) -> R {
         self.checkpoint(key);
         let r = f(&mut self.project);
+        self.project.fix_sequences();
         self.touch();
         r
     }
@@ -243,6 +277,11 @@ impl StoryApp {
     }
 
     pub fn prune_selection(&mut self) {
+        let project = &self.project;
+        self.shot_sel.retain(|id| project.shot(*id).is_some());
+        if self.active.is_none_or(|a| !self.shot_sel.contains(&a)) {
+            self.shot_sel = self.active.into_iter().collect();
+        }
         let items = self.active.and_then(|a| self.project.shot(a)).map(|s| &s.items[..]).unwrap_or(&[]);
         self.selection.retain(|id| storycraft_core::find(items, *id).is_some());
         self.anchors.retain(|a| storycraft_core::find(items, a.0).is_some());
@@ -275,6 +314,8 @@ impl StoryApp {
         self.field_edit = None;
         self.text_edit = None;
         self.active = self.project.shots.first().map(|s| s.id);
+        self.shot_sel = self.active.into_iter().collect();
+        self.seq_rename = None;
         self.pages.clear();
         self.thumbs.clear();
         self.rev += 1;
@@ -286,8 +327,18 @@ impl StoryApp {
         self.current_page = 0;
     }
 
+    /// Projet vide ; les champs de `setup` sont dans la langue des nouveaux projets.
     pub fn new_project(&mut self, setup: Setup) {
-        self.set_project(Project::new(setup), Assets::default(), None);
+        let shots = setup.per_page.min(2) as usize;
+        self.start_project(Project::create(setup, self.settings.new_lang(), shots));
+    }
+
+    pub fn start_project(&mut self, p: Project) {
+        let blank = p.title.is_empty() && p.shots.len() <= 2;
+        self.set_project(p, Assets::default(), None);
+        if !blank {
+            self.touch();
+        }
     }
 
     pub fn open_path(&mut self, path: &Path) {
@@ -308,7 +359,7 @@ impl StoryApp {
             }
             Err(e) => {
                 self.settings.recent.retain(|r| r != path || path.exists());
-                self.error("Ouverture impossible", e);
+                self.error(tr("Ouverture impossible"), e);
             }
         }
     }
@@ -322,7 +373,7 @@ impl StoryApp {
     }
 
     pub fn save_as(&mut self) -> bool {
-        let Some(p) = self.dialog().set_file_name(format!("{}.{}", self.file_stem(), store::EXT)).add_filter("Projet StoryCraft", &[store::EXT]).save_file()
+        let Some(p) = self.dialog().set_file_name(format!("{}.{}", self.file_stem(), store::EXT)).add_filter(tr("Projet StoryCraft"), &[store::EXT]).save_file()
         else {
             return false;
         };
@@ -346,37 +397,13 @@ impl StoryApp {
     pub fn save_to(&mut self, p: &Path) -> bool {
         match self.try_save(p) {
             Ok(()) => {
-                self.toast("Projet enregistré.");
+                self.toast(tr("Projet enregistré."));
                 true
             }
             Err(e) => {
-                self.error("Enregistrement impossible", e);
+                self.error(tr("Enregistrement impossible"), e);
                 false
             }
-        }
-    }
-
-    pub fn export_pdf_to(&mut self, p: &Path) -> bool {
-        self.finish_edits();
-        let res = page::export_pdf(&self.project, &self.assets).and_then(|b| store::write_atomic(p, &b));
-        match res {
-            Ok(()) => {
-                self.remember_dir(p);
-                let n = self.project.page_count();
-                self.toast(format!("PDF exporté : {n} page{}.", if n > 1 { "s" } else { "" }));
-                true
-            }
-            Err(e) => {
-                self.error("Export impossible", e);
-                false
-            }
-        }
-    }
-
-    pub fn export_pdf(&mut self) {
-        if let Some(p) = self.dialog().set_file_name(format!("{}.pdf", self.file_stem())).add_filter("PDF", &["pdf"]).save_file() {
-            let p = if p.extension().is_none_or(|e| e != "pdf") { p.with_extension("pdf") } else { p };
-            self.export_pdf_to(&p);
         }
     }
 
@@ -427,9 +454,9 @@ impl StoryApp {
 
     pub fn go(&mut self, after: After) {
         match after {
-            After::New(setup) => self.new_project(*setup),
+            After::New(p) => self.start_project(*p),
             After::Open => {
-                if let Some(p) = self.dialog().add_filter("Projet StoryCraft", &[store::EXT]).pick_file() {
+                if let Some(p) = self.dialog().add_filter(tr("Projet StoryCraft"), &[store::EXT]).pick_file() {
                     self.remember_dir(&p);
                     self.open_path(&p);
                 }
@@ -441,6 +468,7 @@ impl StoryApp {
                 self.open = false;
                 self.path = None;
                 self.recoveries = store::recoveries();
+                self.recents.refresh();
             }
             After::Quit => {
                 self.clear_recovery();
@@ -477,7 +505,7 @@ impl StoryApp {
                         }
                         Err(e) => {
                             self.last_saved_rev = self.rev;
-                            self.error("Sauvegarde automatique impossible", e);
+                            self.error(tr("Sauvegarde automatique impossible"), e);
                         }
                     }
                 }
@@ -516,6 +544,8 @@ impl StoryApp {
             per_page: self.project.setup.per_page,
             panels: self.show_panels,
             shots: self.show_shots,
+            snap: self.settings.snap,
+            lang: i18n::ui(),
         }
     }
 
@@ -532,7 +562,7 @@ impl StoryApp {
         }
         let name = match &self.path {
             Some(p) => p.file_name().unwrap_or_default().to_string_lossy().into_owned(),
-            None if self.project.title.trim().is_empty() => "Sans titre".into(),
+            None if self.project.title.trim().is_empty() => tr("Sans titre").into(),
             None => self.project.title.trim().into(),
         };
         format!("{name}{} - StoryCraft", if self.dirty { " •" } else { "" })

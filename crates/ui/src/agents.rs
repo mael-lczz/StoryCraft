@@ -46,15 +46,20 @@ impl StoryApp {
         }
     }
 
-    fn agents_asked(&mut self) {
+    pub fn agents_asked(&mut self) {
         self.settings.agents_asked = true;
         let _ = self.settings.save();
+    }
+
+    /// Le canal des agents est ouvert.
+    pub fn agents_ready(&self) -> bool {
+        self.agents.listener.is_some()
     }
 
     pub fn agents_dialog(&mut self) {
         self.agents_asked();
         if let Err(e) = connect::exe() {
-            return self.error("Agents IA", e);
+            return self.error(tr("Agents IA"), e);
         }
         self.dialogs.push(Dialog::Agents(rows()));
     }
@@ -72,13 +77,13 @@ impl StoryApp {
         }
         let mut text = Vec::new();
         if !done.is_empty() {
-            text.push(format!("Connecté : {}.\nRedémarre ces agents pour qu'ils voient StoryCraft, puis demande-leur par exemple : « Fais-moi un storyboard de 6 plans dans StoryCraft ».", done.join(", ")));
+            text.push(tf!("Connecté : {agents}.\nRedémarre ces agents pour qu'ils voient StoryCraft, puis demande-leur par exemple : « Fais-moi un storyboard de 6 plans dans StoryCraft ».", agents = done.join(", ")));
         }
         text.extend(failed);
         if text.is_empty() {
-            self.toast("Agents IA déconnectés.");
+            self.toast(tr("Agents IA déconnectés."));
         } else {
-            self.error("Agents IA", text.join("\n\n"));
+            self.error(tr("Agents IA"), text.join("\n\n"));
         }
     }
 
@@ -88,7 +93,9 @@ impl StoryApp {
                 continue;
             }
             // Un geste ou une boîte de dialogue en cours garde des positions dans le projet.
-            if self.drag.is_some() || !self.dialogs.is_empty() || egui::DragAndDrop::has_any_payload(ctx) {
+            // Les paramètres n'en gardent pas : ils peuvent rester ouverts.
+            let busy = self.dialogs.iter().any(|d| !matches!(d, Dialog::Settings(_)));
+            if self.drag.is_some() || busy || egui::DragAndDrop::has_any_payload(ctx) {
                 self.agents.waiting = Some(req);
                 ctx.request_repaint_after(Duration::from_millis(50));
                 return;
@@ -124,7 +131,7 @@ impl StoryApp {
     }
 }
 
-fn rows() -> Vec<Row> {
+pub fn rows() -> Vec<Row> {
     let list = connect::agents().into_iter().filter(connect::Agent::detected);
     let mut v: Vec<Row> = list.map(|agent| (agent.command().is_some(), agent)).map(|(was, agent)| Row { agent, was, on: was }).collect();
     // Première fois : tout est coché, un clic suffit.
@@ -154,7 +161,7 @@ impl Host for StoryApp {
         self.touch();
         self.agents.steps += 1;
         self.after_agent();
-        self.toast(format!("Agent IA : {label}."));
+        self.toast(tf!("Agent IA : {action}.", action = label));
     }
     fn start(&mut self, project: Project) {
         let blank = project.title.is_empty() && project.shots.iter().all(Shot::is_blank);
@@ -164,7 +171,7 @@ impl Host for StoryApp {
         }
         self.agents.steps = 0;
         self.after_agent();
-        self.toast("Agent IA : nouveau projet.");
+        self.toast(tr("Agent IA : nouveau projet."));
     }
     fn open(&mut self, path: &Path) -> Result<(), String> {
         self.open_path(path);
@@ -173,7 +180,7 @@ impl Host for StoryApp {
     }
     fn save(&mut self, path: &Path) -> Result<(), String> {
         self.try_save(path)?;
-        self.toast("Agent IA : projet enregistré.");
+        self.toast(tr("Agent IA : projet enregistré."));
         Ok(())
     }
     fn leave(&mut self) -> Result<(), String> {
@@ -184,18 +191,18 @@ impl Host for StoryApp {
         match self.path.clone() {
             // Sans enregistrement automatique, écrire dans le fichier revient à l'utilisateur.
             Some(p) if self.settings.autosave => self.try_save(&p),
-            _ => Err(host::NOT_SAVED.into()),
+            _ => Err(host::not_saved().into()),
         }
     }
     fn undo(&mut self) -> Result<(), String> {
         if self.agents.steps == 0 || self.agents.rev != self.rev {
-            return Err("Rien à annuler : la dernière modification n'est pas de l'agent.".into());
+            return Err(tr("Rien à annuler : la dernière modification n'est pas de l'agent.").into());
         }
         self.pen = None;
         StoryApp::undo(self);
         self.agents.steps -= 1;
         self.after_agent();
-        self.toast("Agent IA : modification annulée.");
+        self.toast(tr("Agent IA : modification annulée."));
         Ok(())
     }
 }

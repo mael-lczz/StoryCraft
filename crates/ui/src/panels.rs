@@ -5,7 +5,7 @@ use crate::commands::Cmd;
 use crate::state::*;
 use crate::theme;
 use crate::widgets::*;
-use egui::{Align, Align2, Color32, CursorIcon, DragValue, Frame, Layout, Margin, Panel, RichText, ScrollArea, Sense, Stroke, TextureOptions, Ui, pos2, vec2};
+use egui::{Align2, Color32, CursorIcon, DragValue, Frame, Margin, Panel, RichText, ScrollArea, Sense, Stroke, TextureOptions, Ui, pos2, vec2};
 use kurbo::{Affine, Rect};
 use storycraft_core::page::Slot;
 use storycraft_core::*;
@@ -19,6 +19,19 @@ const PRESET_COLORS: [Rgba; 6] = [
     Rgba::rgb(0x71, 0x46, 0xdc),
 ];
 
+/// Choix d'une langue ; renvoie celle qui vient d'être choisie.
+pub fn lang_combo(ui: &mut Ui, id: &str, current: Lang) -> Option<Lang> {
+    let mut pick = None;
+    egui::ComboBox::from_id_salt(id).width(150.0).selected_text(current.name()).show_ui(ui, |ui| {
+        for l in Lang::all() {
+            if ui.selectable_label(l == current, l.name()).clicked() && l != current {
+                pick = Some(l);
+            }
+        }
+    });
+    pick
+}
+
 fn card() -> Frame {
     Frame::new().fill(theme::PANEL).inner_margin(Margin::symmetric(10, 6))
 }
@@ -29,7 +42,7 @@ impl StoryApp {
             let h = ui.available_height();
             Panel::top("dock-upper").default_size(h * 0.5).size_range(150.0..=(h - 140.0).max(160.0)).resizable(true).frame(card()).show(ui, |ui| {
                 let mut tab = self.tab;
-                tabs(ui, &mut tab, &[(Tab::Properties, "Propriétés"), (Tab::Shot, "Plan"), (Tab::Page, "Page"), (Tab::Fields, "Champs")]);
+                tabs(ui, &mut tab, &[(Tab::Properties, tr("Propriétés")), (Tab::Shot, tr("Plan")), (Tab::Page, tr("Page")), (Tab::Fields, tr("Champs"))]);
                 self.tab = tab;
                 ScrollArea::vertical().id_salt(("upper", tab as u8)).auto_shrink(false).show(ui, |ui| {
                     ui.set_width(ui.available_width() - 4.0);
@@ -44,7 +57,7 @@ impl StoryApp {
             });
             egui::CentralPanel::default().frame(card()).show(ui, |ui| {
                 let mut tab = self.lower;
-                tabs(ui, &mut tab, &[(LowerTab::Presets, "Presets"), (LowerTab::Layers, "Calques")]);
+                tabs(ui, &mut tab, &[(LowerTab::Presets, tr("Presets")), (LowerTab::Layers, tr("Calques"))]);
                 self.lower = tab;
                 match tab {
                     LowerTab::Presets => self.presets_panel(ui),
@@ -59,16 +72,16 @@ impl StoryApp {
     fn properties(&mut self, ui: &mut Ui) {
         let n = self.selection.len();
         let title = match n {
-            0 => "Rien de sélectionné".to_string(),
+            0 => tr("Rien de sélectionné").to_string(),
             1 => self.selected_nodes().first().map(|n| n.name.clone()).unwrap_or_default(),
-            n => format!("{n} objets"),
+            n => tf!("{n} objets", n = n),
         };
         faint(ui, &title);
         if n > 0 {
             self.transform_props(ui);
             divider(ui);
         } else {
-            faint(ui, "Le style choisi ici s'applique aux prochains objets.");
+            faint(ui, tr("Le style choisi ici s'applique aux prochains objets."));
         }
         self.appearance_props(ui);
         if n == 0 {
@@ -78,10 +91,10 @@ impl StoryApp {
         let image = self.selected_image();
         if image.is_some() {
             divider(ui);
-            section(ui, "Image");
+            section(ui, tr("Image"));
             ui.horizontal_wrapped(|ui| {
                 let crop = self.crop.is_some();
-                if ui.selectable_label(crop, "Recadrer").clicked() {
+                if ui.selectable_label(crop, tr("Recadrer")).clicked() {
                     self.run(&ui.ctx().clone(), Cmd::Crop);
                 }
                 for c in [Cmd::FillFrame, Cmd::FitFrame] {
@@ -89,7 +102,7 @@ impl StoryApp {
                         self.run(&ui.ctx().clone(), c);
                     }
                 }
-                if ui.button("Image entière").clicked() {
+                if ui.button(tr("Image entière")).clicked() {
                     self.edit_selection("", |n| {
                         if let Kind::Image(i) = &mut n.kind {
                             i.crop = Rect::new(0.0, 0.0, i.w, i.h);
@@ -99,24 +112,37 @@ impl StoryApp {
             });
         }
         divider(ui);
-        section(ui, "Aligner dans la case");
+        section(ui, tr("Aligner et répartir"));
+        if n > 1 {
+            ui.horizontal(|ui| {
+                for (on, l) in [(false, tr("Entre eux")), (true, tr("Dans la case"))] {
+                    if ui.selectable_label(self.align_frame == on, l).clicked() {
+                        self.align_frame = on;
+                    }
+                }
+            });
+        } else {
+            faint(ui, tr("Dans la case"));
+        }
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = 2.0;
-            for (icon, tip, u, v) in [
-                ("dc-al-left", "À gauche", Some(0.0), None),
-                ("dc-al-hcenter", "Centré horizontalement", Some(0.5), None),
-                ("dc-al-right", "À droite", Some(1.0), None),
-                ("dc-al-top", "En haut", None, Some(0.0)),
-                ("dc-al-vcenter", "Centré verticalement", None, Some(0.5)),
-                ("dc-al-bottom", "En bas", None, Some(1.0)),
-            ] {
-                if self.icon_button(ui, icon, 18.0, false, tip).clicked() {
-                    self.align(u, v);
+            let icons = ["dc-al-left", "dc-al-hcenter", "dc-al-right", "dc-al-top", "dc-al-vcenter", "dc-al-bottom"];
+            for (icon, c) in icons.into_iter().zip(crate::commands::ALIGN) {
+                if self.icon_button(ui, icon, 18.0, false, crate::commands::label(&c)).clicked() {
+                    self.run(&ui.ctx().clone(), c);
+                }
+            }
+            if n > 2 {
+                ui.add_space(6.0);
+                for (icon, c) in [("sc-dist-h", Cmd::Distribute(true)), ("sc-dist-v", Cmd::Distribute(false))] {
+                    if self.icon_button(ui, icon, 18.0, false, crate::commands::label(&c)).clicked() {
+                        self.run(&ui.ctx().clone(), c);
+                    }
                 }
             }
         });
         divider(ui);
-        section(ui, "Actions");
+        section(ui, tr("Actions"));
         ui.horizontal_wrapped(|ui| {
             for c in [Cmd::Group, Cmd::Ungroup, Cmd::ToFront, Cmd::ToBack] {
                 if ui.button(crate::commands::label(&c)).clicked() {
@@ -124,14 +150,14 @@ impl StoryApp {
                 }
             }
         });
-        if ui.add(egui::Button::new("Enregistrer comme preset…").min_size(vec2(ui.available_width(), 26.0))).clicked() {
+        if ui.add(egui::Button::new(tr("Enregistrer comme preset…")).min_size(vec2(ui.available_width(), 26.0))).clicked() {
             self.run(&ui.ctx().clone(), Cmd::SavePreset);
         }
     }
 
     fn transform_props(&mut self, ui: &mut Ui) {
         let Some(o) = self.selection_box() else { return };
-        section(ui, "Transformation");
+        section(ui, tr("Transformation"));
         // Position du coin haut gauche de l'étendue, taille et angle de la boîte.
         let b = if o.rot == 0.0 {
             o.rect
@@ -171,7 +197,7 @@ impl StoryApp {
             self.transform_selection("prop:size", o.scale_about(0.0, 0.0, sx, sy), RotChange::Keep);
         }
         ui.horizontal(|ui| {
-            ui.label(RichText::new("Angle").color(theme::FAINT));
+            ui.label(RichText::new(tr("Angle")).color(theme::FAINT));
             let mut deg = o.rot.to_degrees();
             if ui.add_sized(vec2(70.0, 22.0), DragValue::new(&mut deg).speed(1.0).suffix("°").max_decimals(1)).changed() {
                 let d = deg.to_radians() - o.rot;
@@ -186,31 +212,31 @@ impl StoryApp {
     }
 
     fn appearance_props(&mut self, ui: &mut Ui) {
-        section(ui, "Apparence");
+        section(ui, tr("Apparence"));
         let (st, has_path, heads) = match self.shown_look() {
             Some(l) => (l.style, l.has_path, l.heads),
             None if self.selection.is_empty() => (self.style.clone(), true, true),
             None => {
-                faint(ui, "Une image n'a ni fond ni trait.");
+                faint(ui, tr("Une image n'a ni fond ni trait."));
                 return;
             }
         };
         ui.horizontal(|ui| {
-            if let Some(c) = self.color_well(ui, "Fond", st.fill, true) {
+            if let Some(c) = self.color_well(ui, tr("Fond"), st.fill, true) {
                 self.set_fill(c);
             }
-            ui.label("Fond");
+            ui.label(tr("Fond"));
             ui.add_space(14.0);
             if has_path {
-                if let Some(c) = self.color_well(ui, "Trait", st.stroke, true) {
+                if let Some(c) = self.color_well(ui, tr("Trait"), st.stroke, true) {
                     self.set_stroke(c);
                 }
-                ui.label("Trait");
+                ui.label(tr("Trait"));
             }
         });
         if has_path {
             ui.horizontal(|ui| {
-                ui.label(RichText::new("Épaisseur").color(theme::FAINT));
+                ui.label(RichText::new(tr("Épaisseur")).color(theme::FAINT));
                 let mut w = st.width;
                 // Un groupe réduit à zéro perdrait les proportions de ses traits.
                 let min = if self.selected_nodes().iter().any(|n| n.is_group()) { 0.1 } else { 0.0 };
@@ -220,10 +246,10 @@ impl StoryApp {
                 ui.add_space(6.0);
                 let solid = st.dash.is_none();
                 let dotted = st.dash.is_some_and(|d| d[0] < 1.0);
-                let name = if solid { "Plein" } else if dotted { "Points" } else { "Tirets" };
+                let name = if solid { tr("Plein") } else if dotted { tr("Points") } else { tr("Tirets") };
                 egui::ComboBox::from_id_salt("dash").width(82.0).selected_text(name).show_ui(ui, |ui| {
                     let w = st.width.max(1.0);
-                    for (l, d, on) in [("Plein", None, solid), ("Tirets", Some([w * 4.0, w * 2.9]), !solid && !dotted), ("Points", Some([0.1, w * 2.2]), dotted)] {
+                    for (l, d, on) in [(tr("Plein"), None, solid), (tr("Tirets"), Some([w * 4.0, w * 2.9]), !solid && !dotted), (tr("Points"), Some([0.1, w * 2.2]), dotted)] {
                         if ui.selectable_label(on, l).clicked() {
                             self.set_dash("", d);
                         }
@@ -233,9 +259,9 @@ impl StoryApp {
             if let Some(d) = st.dash {
                 ui.horizontal(|ui| {
                     let (mut a, mut b) = (d[0], d[1]);
-                    ui.label(RichText::new("Tiret").color(theme::FAINT));
+                    ui.label(RichText::new(tr("Tiret")).color(theme::FAINT));
                     let c1 = ui.add(DragValue::new(&mut a).speed(0.5).range(0.1..=400.0).max_decimals(1)).changed();
-                    ui.label(RichText::new("Espace").color(theme::FAINT));
+                    ui.label(RichText::new(tr("Espace")).color(theme::FAINT));
                     let c2 = ui.add(DragValue::new(&mut b).speed(0.5).range(0.5..=400.0).max_decimals(1)).changed();
                     if c1 || c2 {
                         self.set_dash("prop:dash", Some([a, b]));
@@ -245,10 +271,10 @@ impl StoryApp {
             if heads {
                 ui.horizontal(|ui| {
                     let (mut s0, mut e0) = (st.head_start, st.head_end);
-                    if ui.checkbox(&mut s0, "Pointe au début").changed() {
+                    if ui.checkbox(&mut s0, tr("Pointe au début")).changed() {
                         self.set_heads(Some(s0), None);
                     }
-                    if ui.checkbox(&mut e0, "Pointe à la fin").changed() {
+                    if ui.checkbox(&mut e0, tr("Pointe à la fin")).changed() {
                         self.set_heads(None, Some(e0));
                     }
                 });
@@ -256,13 +282,13 @@ impl StoryApp {
         }
         if self.tool == Tool::Polygon {
             ui.horizontal(|ui| {
-                ui.label(RichText::new("Côtés du polygone").color(theme::FAINT));
+                ui.label(RichText::new(tr("Côtés du polygone")).color(theme::FAINT));
                 ui.add(DragValue::new(&mut self.sides).range(3..=24));
             });
         }
         if self.tool == Tool::Text && self.selection.is_empty() {
             ui.horizontal(|ui| {
-                ui.label(RichText::new("Taille du texte").color(theme::FAINT));
+                ui.label(RichText::new(tr("Taille du texte")).color(theme::FAINT));
                 ui.add(DragValue::new(&mut self.text_size).range(8.0..=400.0));
             });
         }
@@ -271,7 +297,7 @@ impl StoryApp {
     fn text_props(&mut self, ui: &mut Ui) {
         let Some((id, t)) = self.selected_nodes().iter().find_map(|n| if let Kind::Text(t) = &n.kind { Some((n.id, t.clone())) } else { None }) else { return };
         divider(ui);
-        section(ui, "Texte");
+        section(ui, tr("Texte"));
         let mut text = t.text.clone();
         let editing = self.text_edit.is_some();
         ui.add_enabled_ui(!editing, |ui| {
@@ -284,7 +310,7 @@ impl StoryApp {
             }
         });
         ui.horizontal(|ui| {
-            ui.label(RichText::new("Taille").color(theme::FAINT));
+            ui.label(RichText::new(tr("Taille")).color(theme::FAINT));
             let mut size = t.size;
             if ui.add(DragValue::new(&mut size).speed(0.5).range(4.0..=600.0).max_decimals(0)).changed() {
                 self.edit_selection("prop:tsize", |n| {
@@ -294,7 +320,7 @@ impl StoryApp {
                 });
             }
             let mut bold = t.bold;
-            if ui.checkbox(&mut bold, "Gras").changed() {
+            if ui.checkbox(&mut bold, tr("Gras")).changed() {
                 self.edit_selection("", |n| {
                     if let Kind::Text(b) = &mut n.kind {
                         b.bold = bold;
@@ -304,12 +330,12 @@ impl StoryApp {
             egui::ComboBox::from_id_salt("talign")
                 .width(76.0)
                 .selected_text(match t.align {
-                    TextAlign::Left => "Gauche",
-                    TextAlign::Center => "Centré",
-                    TextAlign::Right => "Droite",
+                    TextAlign::Left => tr("Gauche"),
+                    TextAlign::Center => tr("Centré"),
+                    TextAlign::Right => tr("Droite"),
                 })
                 .show_ui(ui, |ui| {
-                    for (a, l) in [(TextAlign::Left, "Gauche"), (TextAlign::Center, "Centré"), (TextAlign::Right, "Droite")] {
+                    for (a, l) in [(TextAlign::Left, tr("Gauche")), (TextAlign::Center, tr("Centré")), (TextAlign::Right, tr("Droite"))] {
                         if ui.selectable_label(t.align == a, l).clicked() {
                             self.edit_selection("", |n| {
                                 if let Kind::Text(b) = &mut n.kind {
@@ -322,63 +348,27 @@ impl StoryApp {
         });
     }
 
-    // --- Plan ------------------------------------------------------------------------------------
-
-    fn shot_panel(&mut self, ui: &mut Ui) {
-        let Some(i) = self.active_index() else {
-            faint(ui, "Sélectionne un plan.");
-            return;
-        };
-        let shot = self.project.shots[i].clone();
-        ui.horizontal(|ui| {
-            ui.label("Plan n°");
-            let mut num = self.project.shot_number(i);
-            if ui.add(egui::TextEdit::singleline(&mut num).id(egui::Id::unique(("shot-num", shot.id))).desired_width(52.0)).changed() {
-                self.set_slot(&Slot::Num(shot.id), num);
-            }
-            let mut auto = shot.num.is_none();
-            if ui.checkbox(&mut auto, "Auto").on_hover_text("Suit l'ordre des plans").changed() {
-                let keep = self.project.shot_number(i);
-                self.mutate("", |p| p.shots[i].num = if auto { None } else { Some(keep) });
-            }
-        });
-        ui.horizontal(|ui| {
-            ui.label("Durée");
-            let mut d = shot.duree.clone();
-            if ui.add(egui::TextEdit::singleline(&mut d).id(egui::Id::unique(("shot-dur", shot.id))).hint_text("ex. 3 s").desired_width(90.0)).changed() {
-                self.set_slot(&Slot::Duration(shot.id), d.clone());
-            }
-            if !d.trim().is_empty() && parse_duration(&d).is_none() {
-                ui.label(RichText::new("durée non reconnue").color(theme::WARN).size(11.5));
-            }
-        });
-        divider(ui);
-        let w = ui.available_width();
-        for f in self.project.setup.fields.clone() {
-            ui.horizontal(|ui| {
-                ui.label(RichText::new(&f.label).color(theme::FAINT).size(12.0));
-                if !f.visible {
-                    ui.label(RichText::new("(masqué)").color(theme::DISABLED).size(11.0));
-                }
-            });
-            let mut v = shot.value(&f.id).to_string();
-            let options: &[String] = if f.kind == FieldKind::List { &f.options } else { &[] };
-            if suggest(ui, egui::Id::unique(("shot-field", shot.id, &f.id)), &mut v, options, w - 8.0) {
-                self.set_slot(&Slot::Field(shot.id, f.id.clone()), v);
-            }
-        }
-    }
-
     // --- Page ------------------------------------------------------------------------------------
 
     fn page_panel(&mut self, ui: &mut Ui) {
         let ctx = ui.ctx().clone();
-        section(ui, "Titre du projet");
+        section(ui, tr("Titre du projet"));
         let mut t = self.project.title.clone();
-        if ui.add(egui::TextEdit::singleline(&mut t).id(egui::Id::unique("panel-title")).desired_width(f32::INFINITY).hint_text("Titre")).changed() {
+        if ui.add(egui::TextEdit::singleline(&mut t).id(egui::Id::unique("panel-title")).desired_width(f32::INFINITY).hint_text(tr("Titre"))).changed() {
             self.set_slot(&Slot::Title, t);
         }
-        section(ui, "Page A4");
+        section(ui, tr("Langue du projet"));
+        if let Some(l) = lang_combo(ui, "project-lang", self.project.lang) {
+            self.mutate("", |p| p.set_lang(l));
+            self.toast(tr("Champs et pages traduits. Tes propres textes ne changent pas."));
+        }
+        if !self.project.sequences.is_empty() {
+            let mut on = self.project.seq_numbers;
+            if ui.checkbox(&mut on, tr("Numéroter par séquence (1A, 1B…)")).changed() {
+                self.mutate("", |p| p.seq_numbers = on);
+            }
+        }
+        section(ui, tr("Page A4"));
         ui.horizontal(|ui| {
             for o in [Orientation::Portrait, Orientation::Landscape] {
                 if ui.selectable_label(self.project.setup.orientation == o, crate::commands::label(&Cmd::Orientation(o))).clicked() {
@@ -386,7 +376,7 @@ impl StoryApp {
                 }
             }
         });
-        section(ui, "Cases par page");
+        section(ui, tr("Cases par page"));
         ui.horizontal(|ui| {
             for n in PER_PAGE {
                 if ui.add(egui::Button::selectable(self.project.setup.per_page == n, n.to_string()).min_size(vec2(34.0, 24.0))).clicked() {
@@ -394,7 +384,7 @@ impl StoryApp {
                 }
             }
         });
-        section(ui, "Ratio de l'image");
+        section(ui, tr("Ratio de l'image"));
         ui.horizontal_wrapped(|ui| {
             for (i, r) in Ratio::PRESETS.iter().enumerate() {
                 if ui.selectable_label(self.project.setup.ratio == *r, r.label()).clicked() {
@@ -405,7 +395,7 @@ impl StoryApp {
         ui.horizontal(|ui| {
             let r = self.project.setup.ratio;
             let (mut w, mut h) = (r.w, r.h);
-            ui.label(RichText::new("Personnalisé").color(theme::FAINT));
+            ui.label(RichText::new(tr("Personnalisé")).color(theme::FAINT));
             let a = ui.add(DragValue::new(&mut w).speed(0.02).range(0.1..=10000.0).max_decimals(2)).changed();
             ui.label(":");
             let b = ui.add(DragValue::new(&mut h).speed(0.02).range(0.1..=10000.0).max_decimals(2)).changed();
@@ -415,17 +405,17 @@ impl StoryApp {
             }
         });
         divider(ui);
-        section(ui, "Modèles de mise en page");
+        section(ui, tr("Modèles de mise en page"));
         let mut apply = None;
         let mut del = None;
         let builtin = self.templates.len() - self.user_templates.len();
         for (i, t) in self.templates.clone().iter().enumerate() {
             ui.horizontal(|ui| {
                 let w = ui.available_width() - if i >= builtin { 34.0 } else { 0.0 };
-                if ui.add(egui::Button::new(t.name.as_str()).min_size(vec2(w, 24.0)).truncate()).on_hover_text("Appliquer ce modèle").clicked() {
+                if ui.add(egui::Button::new(t.name.as_str()).min_size(vec2(w, 24.0)).truncate()).on_hover_text(tr("Appliquer ce modèle")).clicked() {
                     apply = Some(i);
                 }
-                if i >= builtin && self.icon_button(ui, "trash-2", 13.0, false, "Supprimer ce modèle").clicked() {
+                if i >= builtin && self.icon_button(ui, "trash-2", 13.0, false, tr("Supprimer ce modèle")).clicked() {
                     del = Some(i - builtin);
                 }
             });
@@ -435,13 +425,13 @@ impl StoryApp {
         }
         if let Some((path, t)) = del.and_then(|d| self.user_templates.get(d)) {
             self.dialogs.push(Dialog::Confirm {
-                title: "Supprimer ce modèle ?".into(),
-                text: format!("Le modèle « {} » sera définitivement supprimé.", t.name),
-                ok: "Supprimer",
+                title: tr("Supprimer ce modèle ?").into(),
+                text: tf!("Le modèle « {nom} » sera définitivement supprimé.", nom = t.name),
+                ok: tr("Supprimer"),
                 what: ConfirmWhat::DeleteFile(path.clone()),
             });
         }
-        if ui.add(egui::Button::new("Enregistrer la mise en page comme modèle…").min_size(vec2(ui.available_width(), 26.0))).clicked() {
+        if ui.add(egui::Button::new(tr("Enregistrer la mise en page comme modèle…")).min_size(vec2(ui.available_width(), 26.0))).clicked() {
             self.run(&ctx, Cmd::SaveTemplate);
         }
     }
@@ -449,16 +439,16 @@ impl StoryApp {
     // --- Champs ----------------------------------------------------------------------------------
 
     fn fields_panel(&mut self, ui: &mut Ui) {
-        for (place, title) in [(Place::Below, "Sous l'image"), (Place::Technical, "Techniques")] {
+        for (place, title) in [(Place::Below, tr("Sous l'image")), (Place::Technical, tr("Techniques"))] {
             section(ui, title);
             let list: Vec<usize> = self.project.setup.fields.iter().enumerate().filter(|(_, f)| f.place == place).map(|(i, _)| i).collect();
             for i in list {
                 self.field_row(ui, i);
             }
-            if ui.button("+ Ajouter un champ").clicked() {
+            if ui.button(tr("+ Ajouter un champ")).clicked() {
                 let id = self.mutate("", |p| {
                     let id = p.setup.new_field_id();
-                    let f = FieldDef { id: id.clone(), label: "Nouveau champ".into(), place, kind: FieldKind::Text, options: Vec::new(), visible: true, lines: 1 };
+                    let f = FieldDef { id: id.clone(), label: p.lang.tr("Nouveau champ").into(), place, kind: FieldKind::Text, options: Vec::new(), visible: true, lines: 1 };
                     p.setup.fields.push(f);
                     id
                 });
@@ -466,9 +456,9 @@ impl StoryApp {
             }
         }
         ui.add_space(6.0);
-        if ui.button("Rétablir les champs d'origine").clicked() {
-            self.mutate("", |p| p.setup.fields = Setup::default().fields);
-            self.toast("Champs d'origine rétablis. Les textes saisis sont conservés.");
+        if ui.button(tr("Rétablir les champs d'origine")).clicked() {
+            self.mutate("", |p| p.setup.fields = Setup::new(p.lang).fields);
+            self.toast(tr("Champs d'origine rétablis. Les textes saisis sont conservés."));
         }
     }
 
@@ -479,13 +469,13 @@ impl StoryApp {
             ui.spacing_mut().item_spacing.x = 3.0;
             let (gr, grip) = ui.allocate_exact_size(vec2(16.0, 24.0), Sense::drag());
             self.icons.paint(ui.painter(), "sc-grip", gr.center(), 13.0, if grip.hovered() { theme::ACCENT } else { theme::DISABLED });
-            let grip = grip.on_hover_cursor(CursorIcon::Grab).on_hover_text("Glisser pour réordonner");
+            let grip = grip.on_hover_cursor(CursorIcon::Grab).on_hover_text(tr("Glisser pour réordonner"));
             if grip.drag_started() {
                 grip.dnd_set_drag_payload(Payload::Field(i));
             }
             let eye = if f.visible { "eye" } else { "eye-off" };
-            let tip = if f.visible { "Masquer" } else { "Afficher" };
-            if self.icon_button(ui, eye, 14.0, false, &format!("{tip} {}", f.label)).clicked() {
+            let tip = if f.visible { tf!("Masquer {champ}", champ = f.label) } else { tf!("Afficher {champ}", champ = f.label) };
+            if self.icon_button(ui, eye, 14.0, false, &tip).clicked() {
                 self.mutate("", |p| p.setup.fields[i].visible = !f.visible);
             }
             let mut label = f.label.clone();
@@ -495,16 +485,16 @@ impl StoryApp {
                 self.mutate(&format!("type:label{}", f.id), |p| p.setup.fields[i].label = label);
             }
             let chev = if open { "chevron-down" } else { "chevron-right" };
-            if self.icon_button(ui, chev, 14.0, false, &format!("Options de {}", f.label)).clicked() {
+            if self.icon_button(ui, chev, 14.0, false, &tf!("Options de {champ}", champ = f.label)).clicked() {
                 self.field_open = (!open).then(|| f.id.clone());
             }
-            if self.icon_button(ui, "trash-2", 13.0, false, &format!("Supprimer {}", f.label)).clicked() {
+            if self.icon_button(ui, "trash-2", 13.0, false, &tf!("Supprimer {champ}", champ = f.label)).clicked() {
                 let used = self.project.shots.iter().filter(|s| !s.value(&f.id).trim().is_empty()).count();
                 if used > 0 {
                     self.dialogs.push(Dialog::Confirm {
-                        title: format!("Supprimer « {} » ?", f.label),
-                        text: format!("Ce champ est rempli dans {used} plan{}. Le masquer garde les textes.", if used > 1 { "s" } else { "" }),
-                        ok: "Supprimer",
+                        title: tf!("Supprimer « {nom} » ?", nom = f.label),
+                        text: tn!(used, "Ce champ est rempli dans {n} plan. Le masquer garde les textes.", "Ce champ est rempli dans {n} plans. Le masquer garde les textes."),
+                        ok: tr("Supprimer"),
                         what: ConfirmWhat::DeleteField(i),
                     });
                 } else {
@@ -542,16 +532,16 @@ impl StoryApp {
         Frame::new().fill(theme::SUNKEN).corner_radius(5.0).inner_margin(Margin::same(8)).show(ui, |ui| {
             ui.set_width(ui.available_width());
             ui.horizontal(|ui| {
-                ui.label(RichText::new("Type").color(theme::FAINT));
-                for (k, l) in [(FieldKind::Text, "Texte libre"), (FieldKind::List, "Liste")] {
+                ui.label(RichText::new(tr("Type")).color(theme::FAINT));
+                for (k, l) in [(FieldKind::Text, tr("Texte libre")), (FieldKind::List, tr("Liste"))] {
                     if ui.selectable_label(f.kind == k, l).clicked() {
                         self.mutate("", |p| p.setup.fields[i].kind = k);
                     }
                 }
             });
             ui.horizontal(|ui| {
-                ui.label(RichText::new("Place").color(theme::FAINT));
-                for (k, l) in [(Place::Below, "Sous l'image"), (Place::Technical, "Technique")] {
+                ui.label(RichText::new(tr("Place")).color(theme::FAINT));
+                for (k, l) in [(Place::Below, tr("Sous l'image")), (Place::Technical, tr("Technique"))] {
                     if ui.selectable_label(f.place == k, l).clicked() {
                         self.mutate("", |p| p.setup.fields[i].place = k);
                     }
@@ -559,7 +549,7 @@ impl StoryApp {
             });
             if f.place == Place::Below {
                 ui.horizontal(|ui| {
-                    ui.label(RichText::new("Lignes réservées").color(theme::FAINT));
+                    ui.label(RichText::new(tr("Lignes réservées")).color(theme::FAINT));
                     let mut n = f.lines;
                     if ui.add(DragValue::new(&mut n).range(1..=8)).changed() {
                         self.mutate("prop:lines", |p| p.setup.fields[i].lines = n);
@@ -567,7 +557,7 @@ impl StoryApp {
                 });
             }
             if f.kind == FieldKind::List {
-                ui.label(RichText::new("Suggestions, une par ligne").color(theme::FAINT));
+                ui.label(RichText::new(tr("Suggestions, une par ligne")).color(theme::FAINT));
                 let id = egui::Id::unique(("field-options", &f.id));
                 let mut t = ui.data_mut(|d| d.get_temp::<String>(id)).unwrap_or_else(|| f.options.join("\n"));
                 let e = ui.add(egui::TextEdit::multiline(&mut t).id(id.with("edit")).desired_rows(4).desired_width(f32::INFINITY));
@@ -592,13 +582,13 @@ impl StoryApp {
         ui.horizontal(|ui| {
             let (r, _) = ui.allocate_exact_size(vec2(16.0, 22.0), Sense::hover());
             self.icons.paint(ui.painter(), "search", r.center(), 14.0, theme::FAINT);
-            ui.add(egui::TextEdit::singleline(&mut self.preset_query).id(egui::Id::unique("preset-search")).hint_text("Rechercher un preset").desired_width(ui.available_width() - 8.0));
+            ui.add(egui::TextEdit::singleline(&mut self.preset_query).id(egui::Id::unique("preset-search")).hint_text(tr("Rechercher un preset")).desired_width(ui.available_width() - 8.0));
         });
         ui.horizontal_wrapped(|ui| {
             ui.spacing_mut().item_spacing = vec2(2.0, 2.0);
-            let mut cats: Vec<(Option<usize>, &str)> = vec![(None, "Tous")];
-            cats.extend(presets::CATEGORIES.iter().enumerate().map(|(i, c)| (Some(i), *c)));
-            cats.push((Some(mine), "Mes presets"));
+            let mut cats: Vec<(Option<usize>, &str)> = vec![(None, tr("Tous"))];
+            cats.extend(presets::CATEGORIES.iter().enumerate().map(|(i, c)| (Some(i), tr(c))));
+            cats.push((Some(mine), tr("Mes presets")));
             for (c, l) in cats {
                 if ui.selectable_label(self.preset_cat == c, RichText::new(l).size(12.0)).clicked() {
                     self.preset_cat = c;
@@ -611,7 +601,7 @@ impl StoryApp {
         if arrows {
             ui.horizontal(|ui| {
                 ui.spacing_mut().item_spacing.x = 4.0;
-                faint(ui, "Flèches");
+                faint(ui, tr("Flèches"));
                 for (i, c) in PRESET_COLORS.iter().enumerate() {
                     let (r, s) = ui.allocate_exact_size(vec2(18.0, 18.0), Sense::click());
                     paint_swatch(ui, r, Some(*c), s.hovered() || self.preset_color == i);
@@ -642,10 +632,10 @@ impl StoryApp {
         }
         if items.is_empty() {
             ui.add_space(8.0);
-            faint(ui, if self.preset_cat == Some(mine) && !searching { "Aucun preset personnel. Sélectionne des objets puis « Enregistrer comme preset »." } else { "Aucun preset trouvé." });
+            faint(ui, if self.preset_cat == Some(mine) && !searching { tr("Aucun preset personnel. Sélectionne des objets puis « Enregistrer comme preset ».") } else { tr("Aucun preset trouvé.") });
             return;
         }
-        faint(ui, "Glisse un preset dans une case, ou double-clique pour l'ajouter au plan actif.");
+        faint(ui, tr("Glisse un preset dans une case, ou double-clique pour l'ajouter au plan actif."));
         ScrollArea::vertical().id_salt("presets").auto_shrink(false).show(ui, |ui| {
             let cols = ((ui.available_width() - 4.0) / 86.0).floor().max(2.0) as usize;
             let gap = 5.0;
@@ -700,18 +690,18 @@ impl StoryApp {
             self.insert_preset_centered(r);
         }
         resp.context_menu(|ui| {
-            if ui.button("Ajouter au plan actif").clicked() {
+            if ui.button(tr("Ajouter au plan actif")).clicked() {
                 self.insert_preset_centered(r);
                 ui.close();
             }
             if let PresetRef::User(i) = r
-                && ui.button("Supprimer ce preset…").clicked()
+                && ui.button(tr("Supprimer ce preset…")).clicked()
             {
                 if let Some((path, p)) = self.user_presets.get(*i) {
                     self.dialogs.push(Dialog::Confirm {
-                        title: "Supprimer ce preset ?".into(),
-                        text: format!("Le preset « {} » sera définitivement supprimé de ta bibliothèque.", p.name),
-                        ok: "Supprimer",
+                        title: tr("Supprimer ce preset ?").into(),
+                        text: tf!("Le preset « {nom} » sera définitivement supprimé de ta bibliothèque.", nom = p.name),
+                        ok: tr("Supprimer"),
                         what: ConfirmWhat::DeleteFile(path.clone()),
                     });
                 }
@@ -728,7 +718,7 @@ impl StoryApp {
     }
 
     /// Miniature d'objets, refaite seulement si leur contenu change.
-    fn thumb(&mut self, ctx: &egui::Context, key: String, nodes: &[Node], m: Affine, w: f64, h: f64) -> egui::TextureId {
+    pub fn thumb(&mut self, ctx: &egui::Context, key: String, nodes: &[Node], m: Affine, w: f64, h: f64) -> egui::TextureId {
         let scale = ctx.pixels_per_point() as f64;
         let want = w * 1000.0 + h + scale;
         if let Some((n, s, t)) = self.thumbs.get(&key)
@@ -754,13 +744,13 @@ impl StoryApp {
 
     fn layers_panel(&mut self, ui: &mut Ui) {
         let Some(i) = self.active_index() else {
-            faint(ui, "Sélectionne un plan.");
+            faint(ui, tr("Sélectionne un plan."));
             return;
         };
-        faint(ui, &format!("Plan {}", self.project.shot_number(i)));
+        faint(ui, &tf!("Plan {n}", n = self.project.shot_number(i)));
         let items = self.project.shots[i].items.clone();
         if items.is_empty() {
-            faint(ui, "Ce plan est vide.");
+            faint(ui, tr("Ce plan est vide."));
             return;
         }
         ScrollArea::vertical().id_salt("layers").auto_shrink(false).show(ui, |ui| {
@@ -786,10 +776,10 @@ impl StoryApp {
             app.icons.paint(ui.painter(), icon, b.center(), 13.0, c);
             s.on_hover_text(tip).clicked()
         };
-        if mini(ui, self, x + 8.0, if n.visible { "eye" } else { "eye-off" }, n.visible, "Afficher ou masquer", "eye") {
+        if mini(ui, self, x + 8.0, if n.visible { "eye" } else { "eye-off" }, n.visible, tr("Afficher ou masquer"), "eye") {
             self.edit_node(n.id, |n| n.visible = !n.visible);
         }
-        if mini(ui, self, r.max.x - 12.0, if n.locked { "lock" } else { "lock-open" }, n.locked, "Verrouiller ou déverrouiller", "lock") {
+        if mini(ui, self, r.max.x - 12.0, if n.locked { "lock" } else { "lock-open" }, n.locked, tr("Verrouiller ou déverrouiller"), "lock") {
             self.edit_node(n.id, |n| n.locked = !n.locked);
         }
         let icon = match &n.kind {
@@ -871,101 +861,4 @@ impl StoryApp {
             }
         });
     }
-
-    // --- Liste des plans -------------------------------------------------------------------------
-
-    pub fn shots_panel(&mut self, ui: &mut Ui) {
-        Panel::left("shots").default_size(172.0).size_range(130.0..=280.0).resizable(true).frame(Frame::new().fill(theme::PANEL).inner_margin(Margin::symmetric(8, 8))).show(ui, |ui| {
-            let ctx = ui.ctx().clone();
-            ui.horizontal(|ui| {
-                ui.label(RichText::new("Plans").font(theme::semibold(12.5)));
-                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    ui.spacing_mut().item_spacing.x = 0.0;
-                    for (icon, c) in [("trash-2", Cmd::DeleteShot), ("copy", Cmd::DuplicateShot), ("plus", Cmd::AddShot)] {
-                        if self.icon_button(ui, icon, 14.0, false, crate::commands::label(&c)).clicked() {
-                            self.run(&ctx, c);
-                        }
-                    }
-                });
-            });
-            divider(ui);
-            ScrollArea::vertical().id_salt("shots").auto_shrink(false).show(ui, |ui| {
-                ui.spacing_mut().item_spacing.y = 4.0;
-                let w = ui.available_width() - 4.0;
-                for i in 0..self.project.shots.len() {
-                    self.shot_tile(ui, i, w);
-                }
-            });
-        });
-    }
-
-    fn shot_tile(&mut self, ui: &mut Ui, i: usize, w: f32) {
-        let Some(shot) = self.project.shots.get(i).cloned() else { return };
-        let ratio = self.project.setup.ratio.value() as f32;
-        let (tw, th) = {
-            let tw = w - 8.0;
-            let th = (tw / ratio).min(110.0);
-            (th * ratio, th)
-        };
-        let (r, resp) = ui.allocate_exact_size(vec2(w, th + 26.0), Sense::click_and_drag());
-        let active = self.active == Some(shot.id);
-        if ui.is_rect_visible(r) {
-            if active || resp.hovered() {
-                ui.painter().rect_filled(r, 6.0, if active { theme::SELECTED } else { theme::HOVER });
-            }
-            let f = egui::Rect::from_min_size(pos2(r.center().x - tw / 2.0, r.min.y + 4.0), vec2(tw, th));
-            ui.painter().rect_filled(f, 2.0, Color32::WHITE);
-            let m = Affine::scale(tw as f64 / storycraft_core::FRAME_W);
-            let tex = self.thumb(ui.ctx(), format!("shot-{}", shot.id), &shot.items, m, tw as f64, th as f64);
-            ui.painter().image(tex, f, egui::Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)), Color32::WHITE);
-            ui.painter().rect_stroke(f, 2.0, Stroke::new(1.0, if active { theme::ACCENT } else { theme::BORDER }), egui::StrokeKind::Outside);
-            let lr = egui::Rect::from_min_max(pos2(r.min.x + 6.0, f.max.y + 2.0), r.max - vec2(6.0, 2.0));
-            text_in(ui, lr, &format!("Plan {}", self.project.shot_number(i)), 12.0, theme::TEXT, Align2::LEFT_CENTER);
-            let d = display_duration(&shot.duree);
-            text_in(ui, lr, &d, 11.5, theme::FAINT, Align2::RIGHT_CENTER);
-        }
-        let label = format!("Vignette plan {}", self.project.shot_number(i));
-        resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, &label));
-        if resp.clicked() {
-            self.activate(Some(shot.id));
-            self.reveal_shot(shot.id);
-        }
-        if resp.drag_started() {
-            resp.dnd_set_drag_payload(Payload::Shot(i));
-        }
-        if resp.dragged() {
-            ui.ctx().set_cursor_icon(CursorIcon::Grabbing);
-        }
-        if let Some(h) = resp.dnd_hover_payload::<Payload>()
-            && let Payload::Shot(from) = &*h
-            && let Some(p) = ui.input(|i| i.pointer.hover_pos())
-        {
-            let after = p.y > r.center().y;
-            ui.painter().hline(r.x_range(), if after { r.max.y + 2.0 } else { r.min.y - 2.0 }, Stroke::new(2.5, theme::ACCENT));
-            if resp.dnd_release_payload::<Payload>().is_some() {
-                self.drop_shot(*from, i + after as usize);
-            }
-        }
-        resp.context_menu(|ui| {
-            if ui.button("Dupliquer").clicked() {
-                let id = self.mutate("", |p| p.duplicate_shot(i));
-                self.activate(id);
-                ui.close();
-            }
-            if ui.button("Insérer un plan avant").clicked() {
-                self.add_shot(i);
-                ui.close();
-            }
-            if ui.button("Insérer un plan après").clicked() {
-                self.add_shot(i + 1);
-                ui.close();
-            }
-            if ui.button("Supprimer").clicked() {
-                self.delete_shot(i);
-                ui.close();
-            }
-        });
-    }
 }
-
-

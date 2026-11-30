@@ -19,11 +19,14 @@ impl StoryApp {
                 let brand = self.icons.brand(ui.ctx());
                 let (r, resp) = ui.allocate_exact_size(vec2(24.0, 24.0), Sense::click());
                 ui.painter().image(brand, r, egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)), Color32::WHITE);
-                if resp.on_hover_text("À propos de StoryCraft").clicked() {
+                if resp.on_hover_text(tr("À propos de StoryCraft")).clicked() {
                     self.run(&ui.ctx().clone(), Cmd::About);
                 }
-                if self.icon_button(ui, "house", 15.0, !self.open, "Accueil").clicked() && self.open {
+                if self.icon_button(ui, "house", 15.0, !self.open, tr("Accueil")).clicked() && self.open {
                     self.guard(After::Home);
+                }
+                if self.icon_button(ui, "settings", 15.0, false, commands::label(&Cmd::Settings)).clicked() {
+                    self.run(&ui.ctx().clone(), Cmd::Settings);
                 }
                 if self.window_menu {
                     ui.scope(|ui| self.window_menus(ui));
@@ -42,15 +45,15 @@ impl StoryApp {
                     if !self.open {
                         return;
                     }
-                    if ui.add(egui::Button::new(RichText::new("Exporter en PDF").color(Color32::from_gray(20)).font(theme::semibold(12.5))).fill(theme::ACCENT)).clicked() {
-                        self.run(&ui.ctx().clone(), Cmd::ExportPdf);
+                    if ui.add(egui::Button::new(RichText::new(tr("Exporter…")).color(Color32::from_gray(20)).font(theme::semibold(12.5))).fill(theme::ACCENT)).clicked() {
+                        self.run(&ui.ctx().clone(), Cmd::Export);
                     }
                     ui.add_space(6.0);
                     let per = self.project.setup.per_page;
                     let mut pick = None;
-                    egui::ComboBox::from_id_salt("per-page").width(78.0).selected_text(format!("{per} case{}", if per > 1 { "s" } else { "" })).show_ui(ui, |ui| {
+                    egui::ComboBox::from_id_salt("per-page").width(78.0).selected_text(commands::cases(per)).show_ui(ui, |ui| {
                         for n in PER_PAGE {
-                            if ui.selectable_label(n == per, format!("{n} case{}", if n > 1 { "s" } else { "" })).clicked() {
+                            if ui.selectable_label(n == per, commands::cases(n)).clicked() {
                                 pick = Some(Cmd::PerPage(n));
                             }
                         }
@@ -62,15 +65,15 @@ impl StoryApp {
                                 pick = Some(Cmd::Ratio(i));
                             }
                         }
-                        if ui.selectable_label(!ratio.is_preset(), "Personnalisé…").clicked() {
+                        if ui.selectable_label(!ratio.is_preset(), tr("Personnalisé…")).clicked() {
                             pick = Some(Cmd::CustomRatio);
                         }
                     });
                     let o = self.project.setup.orientation;
-                    if self.icon_button(ui, "sc-landscape", 17.0, o == Orientation::Landscape, "Page paysage").clicked() {
+                    if self.icon_button(ui, "sc-landscape", 17.0, o == Orientation::Landscape, tr("Page paysage")).clicked() {
                         pick = Some(Cmd::Orientation(Orientation::Landscape));
                     }
-                    if self.icon_button(ui, "sc-portrait", 17.0, o == Orientation::Portrait, "Page portrait").clicked() {
+                    if self.icon_button(ui, "sc-portrait", 17.0, o == Orientation::Portrait, tr("Page portrait")).clicked() {
                         pick = Some(Cmd::Orientation(Orientation::Portrait));
                     }
                     if let Some(c) = pick {
@@ -79,7 +82,7 @@ impl StoryApp {
                     // Nom du document, au milieu de la place restante.
                     let name = match &self.path {
                         Some(p) => p.file_name().unwrap_or_default().to_string_lossy().into_owned(),
-                        None => "Sans titre".into(),
+                        None => tr("Sans titre").into(),
                     };
                     let t = format!("{name} @ {:.0} %{}", self.zoom * 72.0 / 96.0 * 100.0, if self.dirty { " •" } else { "" });
                     let r = ui.available_rect_before_wrap();
@@ -106,13 +109,14 @@ impl StoryApp {
         let w = &mut ui.visuals_mut().widgets;
         w.inactive.weak_bg_fill = Color32::TRANSPARENT;
         w.inactive.bg_stroke = Stroke::NONE;
-        for (title, entries) in &menus {
+        for (top, title, entries) in &menus {
             ui.menu_button(*title, |ui| {
                 ui.set_min_width(230.0);
                 menu_entries(ui, entries, &mut run);
-                if *title == "Fichier" {
+                if *top == commands::Top::File {
+                    let item = |cmd: Cmd| Entry::Item { label: commands::label(&cmd).into(), cmd, checked: None };
                     ui.separator();
-                    menu_entries(ui, &[Entry::Item { label: commands::label(&Cmd::Quit).into(), cmd: Cmd::Quit, checked: None }], &mut run);
+                    menu_entries(ui, &[item(Cmd::Settings), Entry::Sep, item(Cmd::Quit)], &mut run);
                 }
             });
         }
@@ -139,19 +143,19 @@ impl StoryApp {
                     }
                 }
                 ui.add_space(6.0);
-                if self.icon_button_at(ui, "image", vec2(34.0, 32.0), 18.0, false, "Importer une image dans la case").clicked() {
+                if self.icon_button_at(ui, "image", vec2(34.0, 32.0), 18.0, false, tr("Importer une image dans la case")).clicked() {
                     self.run(&ui.ctx().clone(), Cmd::ImportImage);
                 }
                 ui.add_space(10.0);
                 // Fond et trait, comme en bas de la barre d'outils de la suite.
                 let st = self.shown_style();
-                if let Some(c) = self.color_well(ui, "Fond", st.fill, true) {
+                if let Some(c) = self.color_well(ui, tr("Fond"), st.fill, true) {
                     self.set_fill(c);
                 }
-                if let Some(c) = self.color_well(ui, "Trait", st.stroke, true) {
+                if let Some(c) = self.color_well(ui, tr("Trait"), st.stroke, true) {
                     self.set_stroke(c);
                 }
-                if self.icon_button_at(ui, "dc-swap", vec2(28.0, 22.0), 14.0, false, "Échanger fond et trait").clicked() {
+                if self.icon_button_at(ui, "dc-swap", vec2(28.0, 22.0), 14.0, false, tr("Échanger fond et trait")).clicked() {
                     self.swap_paint();
                 }
             });
@@ -162,9 +166,9 @@ impl StoryApp {
         Panel::bottom("hints").exact_size(26.0).frame(bar(theme::PANEL)).show_separator_line(false).show(ui, |ui| {
             ui.horizontal_centered(|ui| {
                 let t = if self.crop.is_some() {
-                    "**Glisser** les poignées pour recadrer | **Glisser** l'image pour la déplacer sous le cadre | **Entrée** ou **Échap** pour valider"
+                    tr("**Glisser** les poignées pour recadrer | **Glisser** l'image pour la déplacer sous le cadre | **Entrée** ou **Échap** pour valider")
                 } else if self.field_edit.is_some() {
-                    "**Entrée** pour valider | **Maj+Entrée** pour aller à la ligne | **Tab** pour passer au champ suivant"
+                    tr("**Entrée** pour valider | **Maj+Entrée** pour aller à la ligne | **Tab** pour passer au champ suivant")
                 } else {
                     self.tool.info().3
                 };
@@ -189,43 +193,55 @@ impl StoryApp {
             ui.horizontal_centered(|ui| {
                 let ctx = ui.ctx().clone();
                 let mut pct = self.zoom as f64 * 72.0 / 96.0 * 100.0;
-                let d = ui.add(egui::DragValue::new(&mut pct).speed(1.0).range(8.0..=600.0).suffix(" %").max_decimals(0)).on_hover_text("Zoom");
+                let d = ui.add(egui::DragValue::new(&mut pct).speed(1.0).range(8.0..=600.0).suffix(" %").max_decimals(0)).on_hover_text(tr("Zoom"));
                 if d.changed() {
                     let k = (pct / 100.0 * 96.0 / 72.0) as f32 / self.zoom;
                     self.zoom_by(k, None);
                 }
-                if self.icon_button(ui, "maximize-2", 13.0, false, "Ajuster à la fenêtre").clicked() {
+                if self.icon_button(ui, "maximize-2", 13.0, false, tr("Ajuster à la fenêtre")).clicked() {
                     self.run(&ctx, Cmd::ZoomFit);
                 }
                 ui.add_space(8.0);
                 let n = self.project.page_count();
-                if self.icon_button(ui, "chevron-left", 14.0, false, "Page précédente").clicked() {
+                if self.icon_button(ui, "chevron-left", 14.0, false, tr("Page précédente")).clicked() {
                     self.run(&ctx, Cmd::PrevPage);
                 }
-                ui.label(RichText::new(format!("Page {} / {n}", self.current_page + 1)).color(theme::MUTED));
-                if self.icon_button(ui, "chevron-right", 14.0, false, "Page suivante").clicked() {
+                ui.label(RichText::new(tf!("Page {n} / {total}", n = self.current_page + 1, total = n)).color(theme::MUTED));
+                if self.icon_button(ui, "chevron-right", 14.0, false, tr("Page suivante")).clicked() {
                     self.run(&ctx, Cmd::NextPage);
                 }
                 ui.add_space(8.0);
                 let shots = self.project.shots.len();
-                faint(ui, &format!("{shots} plan{}", if shots > 1 { "s" } else { "" }));
+                faint(ui, &tn!(shots, "{n} plan", "{n} plans"));
                 faint(ui, "·");
-                faint(ui, &format!("Durée totale : {}", format_duration(self.project.total_seconds())));
+                faint(ui, &tf!("Durée totale : {d}", d = format_duration(self.project.total_seconds(), i18n::ui())));
+                if let Some(id) = self.active_shot().and_then(|s| s.seq)
+                    && let Some(k) = self.project.sequences.iter().position(|s| s.id == id)
+                {
+                    let t = self.project.sequence_seconds(id);
+                    faint(ui, "·");
+                    faint(ui, &format!("{} ({})", self.project.sequence_title(k, i18n::ui()), format_duration(t, i18n::ui())));
+                }
                 let (b, t) = self.layout.dropped;
                 if b + t > 0 {
                     ui.add_space(8.0);
                     let (r, resp) = ui.allocate_exact_size(vec2(14.0, 14.0), Sense::hover());
                     self.icons.paint(ui.painter(), "sc-warn", r.center(), 13.0, theme::WARN);
-                    ui.label(RichText::new(format!("{} champ{} sans place", b + t, if b + t > 1 { "s" } else { "" })).color(theme::WARN));
-                    resp.on_hover_text("Réduis le nombre de cases par page ou masque des champs.");
+                    ui.label(RichText::new(tn!(b + t, "{n} champ sans place", "{n} champs sans place")).color(theme::WARN));
+                    resp.on_hover_text(tr("Réduis le nombre de cases par page ou masque des champs."));
                 }
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    let on = self.settings.snap;
+                    if self.icon_button(ui, "sc-magnet", 13.0, on, commands::label(&Cmd::ToggleSnap)).clicked() {
+                        self.run(&ctx, Cmd::ToggleSnap);
+                    }
+                    ui.add_space(6.0);
                     let state = if !self.dirty {
-                        if self.path.is_some() { "Enregistré" } else { "Nouveau projet" }
+                        if self.path.is_some() { tr("Enregistré") } else { tr("Nouveau projet") }
                     } else if self.path.is_some() && self.settings.autosave {
-                        "Modifié, sauvegarde automatique dans un instant"
+                        tr("Modifié, sauvegarde automatique dans un instant")
                     } else {
-                        "Modifications non enregistrées"
+                        tr("Modifications non enregistrées")
                     };
                     faint(ui, state);
                 });

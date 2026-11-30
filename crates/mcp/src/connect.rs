@@ -3,6 +3,7 @@
 use serde_json::{Map, Value, json};
 use std::io::Write;
 use std::path::{Path, PathBuf};
+use storycraft_core::{tf, tr};
 use toml_edit::{DocumentMut, Item, Table, value};
 
 const NAME: &str = "storycraft";
@@ -29,7 +30,7 @@ pub fn exe() -> Result<PathBuf, String> {
     let p = std::env::current_exe().map_err(|e| e.to_string())?;
     let s = p.to_string_lossy();
     if cfg!(target_os = "macos") && (s.contains("/AppTranslocation/") || s.starts_with("/Volumes/")) {
-        return Err("Déplace d'abord StoryCraft dans le dossier Applications.".into());
+        return Err(tr("Déplace d'abord StoryCraft dans le dossier Applications.").into());
     }
     Ok(p)
 }
@@ -87,7 +88,7 @@ impl Agent {
     }
 
     pub fn connect(&self, exe: &Path) -> Result<(), String> {
-        let exe = exe.to_str().ok_or("chemin de l'app illisible")?;
+        let exe = exe.to_str().ok_or(tr("chemin de l'app illisible"))?;
         self.rewrite(Some(exe))
     }
 
@@ -119,10 +120,10 @@ impl Agent {
 }
 
 fn edit_json(text: &str, key: &str, typed: bool, exe: Option<&str>) -> Result<String, String> {
-    let mut v: Value = if text.trim().is_empty() { json!({}) } else { serde_json::from_str(text).map_err(|e| format!("fichier non modifié, JSON illisible ({e})"))? };
-    let root = v.as_object_mut().ok_or("fichier non modifié, objet JSON attendu")?;
+    let mut v: Value = if text.trim().is_empty() { json!({}) } else { serde_json::from_str(text).map_err(|e| tf!("fichier non modifié, JSON illisible ({e})", e = e))? };
+    let root = v.as_object_mut().ok_or(tr("fichier non modifié, objet JSON attendu"))?;
     let servers = root.entry(key).or_insert_with(|| Value::Object(Map::new()));
-    let servers = servers.as_object_mut().ok_or(format!("fichier non modifié, « {key} » n'est pas un objet"))?;
+    let servers = servers.as_object_mut().ok_or(tf!("fichier non modifié, « {nom} » n'est pas un objet", nom = key))?;
     match exe {
         Some(exe) => {
             let mut s = Map::new();
@@ -141,13 +142,13 @@ fn edit_json(text: &str, key: &str, typed: bool, exe: Option<&str>) -> Result<St
 }
 
 fn edit_toml(text: &str, exe: Option<&str>) -> Result<String, String> {
-    let mut d: DocumentMut = text.parse().map_err(|e| format!("fichier non modifié, TOML illisible ({e})"))?;
+    let mut d: DocumentMut = text.parse().map_err(|e| tf!("fichier non modifié, TOML illisible ({e})", e = e))?;
     let servers = d.entry("mcp_servers").or_insert_with(|| {
         let mut t = Table::new();
         t.set_implicit(true);
         Item::Table(t)
     });
-    let servers = servers.as_table_like_mut().ok_or("fichier non modifié, « mcp_servers » n'est pas une table")?;
+    let servers = servers.as_table_like_mut().ok_or(tr("fichier non modifié, « mcp_servers » n'est pas une table"))?;
     match exe {
         Some(exe) => {
             let mut t = Table::new();
@@ -185,7 +186,7 @@ fn replace(path: &Path, old: Option<&str>, new: &str) -> std::io::Result<()> {
         f.write_all(new.as_bytes())?;
         f.sync_all()?;
         if std::fs::read_to_string(path).ok().as_deref() != old {
-            return Err(std::io::Error::other("modifié au même moment par l'agent, réessaie"));
+            return Err(std::io::Error::other(tr("modifié au même moment par l'agent, réessaie")));
         }
         std::fs::rename(&tmp, path)
     })();

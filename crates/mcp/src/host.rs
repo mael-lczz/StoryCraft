@@ -1,9 +1,11 @@
 //! Ce que les outils pilotent : l'app, ou une session sans fenêtre.
 
 use std::path::{Path, PathBuf};
-use storycraft_core::{Assets, Project, store};
+use storycraft_core::{Assets, Project, store, tr};
 
-pub const NOT_SAVED: &str = "Le projet ouvert a des modifications qui ne sont pas enregistrées : demande à l'utilisateur quoi en faire (save_project) avant d'en ouvrir un autre.";
+pub fn not_saved() -> &'static str {
+    tr("Le projet ouvert a des modifications qui ne sont pas enregistrées : demande à l'utilisateur quoi en faire (save_project) avant d'en ouvrir un autre.")
+}
 
 pub trait Host {
     /// Le projet ouvert, s'il y en a un.
@@ -22,7 +24,7 @@ pub trait Host {
         match self.path() {
             _ if self.doc().is_none() || !self.unsaved() => Ok(()),
             Some(p) => self.save(&p),
-            None => Err(NOT_SAVED.into()),
+            None => Err(not_saved().into()),
         }
     }
     /// Annule la dernière modification de l'agent, si rien n'a changé depuis.
@@ -60,14 +62,14 @@ impl Host for Session {
         Ok(())
     }
     fn save(&mut self, path: &Path) -> Result<(), String> {
-        let (p, a) = self.doc.as_ref().ok_or("aucun projet ouvert")?;
+        let (p, a) = self.doc.as_ref().ok_or(tr("aucun projet ouvert"))?;
         store::save(path, p, a)?;
         self.path = Some(path.into());
         self.dirty = false;
         Ok(())
     }
     fn undo(&mut self) -> Result<(), String> {
-        self.doc = Some(self.undo.pop().ok_or("rien à annuler")?);
+        self.doc = Some(self.undo.pop().ok_or(tr("rien à annuler"))?);
         self.dirty = true;
         Ok(())
     }

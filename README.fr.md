@@ -2,11 +2,11 @@
 
 **Des storyboards vectoriels sur A4, hors ligne et sans compte.**
 
-StoryCraft est une application native écrite en Rust (egui). Elle vise d'abord macOS ; le code est prévu pour compiler aussi sous Windows et Linux. L'interface est en français.
+StoryCraft est une application native écrite en Rust (egui). Elle vise d'abord macOS ; le code est prévu pour compiler aussi sous Windows et Linux. L'interface est en français et en anglais, et d'autres langues peuvent s'ajouter.
 
 *[Read in English](README.md)*
 
-Version 0.1.0. Projet indépendant, dans les conventions de la suite ArtCraft, non affilié à ArtCraft.
+Version 0.2.0. Projet indépendant, dans les conventions de la suite ArtCraft, non affilié à ArtCraft.
 
 ---
 
@@ -16,22 +16,27 @@ Version 0.1.0. Projet indépendant, dans les conventions de la suite ArtCraft, n
 - Page A4, portrait ou paysage, 1, 2, 4, 6 ou 9 cases par page.
 - Ratio d'image : 16:9, 9:16, 4:3, 1:1, 4:5, 2.39:1 ou personnalisé.
 - Titre du projet et pagination sur chaque page. Un triangle orange signale un texte qui ne tient pas en entier.
-- Modèles de mise en page enregistrables.
+- Modèles de mise en page enregistrables. La fenêtre « Nouveau projet » montre les modèles, un aperçu en direct et toutes les options.
+- Chaque projet a sa langue (pages et champs), séparée de celle de l'interface.
 
 ### Plans et champs
 - Numéro automatique (modifiable), durée par plan et durée totale.
+- Séquences : regrouper les plans, les numéroter 1A, 1B…, voir la durée de chacune.
+- Sélection de plusieurs plans (Maj ou Cmd+clic) pour les déplacer, les dupliquer, les supprimer ou changer un champ dans tous.
 - Champs sous l'image : action, texte, voix off, musique, SFX, transition.
 - Champs techniques : valeur, hauteur, mouvement, focale, raccord, avec suggestions et saisie libre.
 - Champs à afficher, masquer, renommer, réordonner, ajouter ou supprimer, en texte libre ou en liste.
 
 ### Dessin et presets
 - Plume, ligne, rectangle, ellipse, polygone, texte, sélection et sélection directe.
+- Magnétisme aux bords et aux centres de la case et des autres objets, avec repères. Alignement et répartition des objets.
 - Import d'image avec recadrage dans la case.
 - 113 presets à glisser dans les cases : personnages, flèches, cadres et décor. Ils restent modifiables, et une sélection peut devenir un preset personnel.
 
 ### Fichiers
-- Projets `.storycraft`, sauvegarde automatique, récupération, projets récents.
-- Export PDF vectoriel, fidèle à l'aperçu.
+- Projets `.storycraft`, sauvegarde automatique, récupération, projets récents avec vignettes.
+- Export PDF vectoriel, fidèle à l'aperçu, de toutes les pages ou d'une partie.
+- Export des plans en PNG ou JPG, liste de plans en CSV.
 
 ### Agents IA
 - Serveur MCP intégré : un agent IA crée, dessine et exporte un storyboard dans l'app ouverte, en direct. Voir [Agents IA (MCP)](#agents-ia-mcp).
@@ -78,6 +83,9 @@ La seconde commande exporte une soixantaine de PDF (portrait, paysage, tous les 
 - **Presets** : en bas à droite. Glisser dans une case, ou double-clic pour le plan actif. « Enregistrer comme preset » garde une sélection dans « Mes presets ».
 - **Outils** : sélection V, sélection directe A, plume P, ligne \, rectangle M, ellipse L, polygone O, texte T, main H, zoom Z. Double-clic pour entrer dans un groupe, un texte ou le recadrage d'une image.
 - **Mise en page** : onglets Page et Champs.
+- **Séquences** : sélectionner des plans dans la liste, puis « Plan › Nouvelle séquence… ». Double-clic sur son nom pour la renommer, glisser pour déplacer tous ses plans.
+- **Magnétisme** : l'aimant en bas à droite. Cmd (Ctrl) pendant le geste le suspend.
+- **Paramètres** : ⌘, ou la roue dentée : langues, valeurs par défaut, agents IA.
 - **Images** : icône de la barre d'outils, ou glisser un fichier depuis le Finder sur une case.
 
 ## Agents IA (MCP)
@@ -87,10 +95,10 @@ StoryCraft contient un serveur MCP. Claude, Claude Code, Codex, Cursor, VS Code,
 ### Connecter un agent
 
 1. Déplacez StoryCraft dans Applications et ouvrez-la : les agents retiennent l'emplacement de l'app.
-2. Au premier lancement, l'app détecte les agents installés. Cliquez sur « Connecter ». La fenêtre reste disponible dans « Aide › Agents IA… ».
+2. Au premier lancement, l'app détecte les agents installés. Cliquez sur « Connecter ». Cela reste disponible dans les paramètres, page « Agents IA (MCP) ».
 3. Redémarrez l'agent et demandez-lui, par exemple, « Fais-moi un storyboard de 6 plans dans StoryCraft ».
 
-Pour un autre agent, « Copier la configuration » dans cette fenêtre donne le texte à coller dans ses réglages MCP :
+Pour un autre agent, « Copier la configuration » dans cette page donne le texte à coller dans ses réglages MCP :
 
 ```json
 {
@@ -107,9 +115,10 @@ Pour un autre agent, « Copier la configuration » dans cette fenêtre donne le 
 
 | Domaine | Outils |
 |---|---|
-| Projet | `get_project`, `new_project`, `open_project`, `save_project`, `export_pdf` |
+| Projet | `get_project`, `new_project`, `open_project`, `save_project` |
+| Export | `export_pdf`, `export_images`, `export_csv` |
 | Mise en page et champs | `list_templates`, `set_layout`, `set_fields` |
-| Plans | `get_shot`, `add_shots`, `update_shots`, `move_shot`, `duplicate_shot`, `delete_shots` |
+| Plans | `get_shot`, `add_shots`, `update_shots`, `move_shot`, `duplicate_shot`, `delete_shots`, `set_sequences` |
 | Dessin | `list_presets`, `draw`, `update_items`, `delete_items` |
 | Contrôle | `render` (PNG d'un plan ou d'une page), `undo` |
 
@@ -123,16 +132,16 @@ Pour un autre agent, « Copier la configuration » dans cette fenêtre donne le 
 ### En ligne de commande
 
 ```bash
-/Applications/StoryCraft.app/Contents/MacOS/StoryCraft mcp installer
+/Applications/StoryCraft.app/Contents/MacOS/StoryCraft mcp install
 ```
 
 | Commande | Effet |
 |---|---|
 | `mcp` | Lance le serveur (c'est ce que les agents exécutent) |
-| `mcp installer` | Connecte tous les agents détectés |
-| `mcp retirer` | Les déconnecte |
-| `mcp etat` | Affiche les agents connus et leur état |
-| `mcp --sans-fenetre` | Lance le serveur sans ouvrir l'app |
+| `mcp install` | Connecte tous les agents détectés |
+| `mcp remove` | Les déconnecte |
+| `mcp status` | Affiche les agents connus et leur état |
+| `mcp --headless` | Lance le serveur sans ouvrir l'app |
 
 ## Où sont les fichiers
 
@@ -141,7 +150,9 @@ Pour un autre agent, « Copier la configuration » dans cette fenêtre donne le 
 | Projet `.storycraft` | zip : `project.json` + `images/` |
 | Réglages, modèles, presets personnels, récupération | `~/Library/Application Support/StoryCraft` (macOS), `%APPDATA%\StoryCraft` (Windows), `~/.local/share/StoryCraft` (Linux) |
 
-La sauvegarde automatique écrit dans le fichier du projet quatre secondes après la dernière modification (menu Fichier pour la désactiver). Un projet jamais enregistré est copié dans `recuperation` et proposé au lancement suivant.
+La sauvegarde automatique écrit dans le fichier du projet quatre secondes après la dernière modification (menu Fichier ou paramètres pour la désactiver). Un projet jamais enregistré est copié dans `recuperation` et proposé au lancement suivant.
+
+Un projet ouvert dans la version 0.2 s'enregistre dans un nouveau format que la version 0.1 ne sait pas lire.
 
 ## Code
 
@@ -152,6 +163,13 @@ La sauvegarde automatique écrit dans le fichier du projet quatre secondes aprè
 | `crates/ui` | Interface egui et tests de bout en bout |
 | `apps/storycraft` | Lanceur |
 | `xtask` | Icônes et bundle macOS |
+
+## Ajouter une langue
+
+1. Copier `crates/core/locales/en.json` en `<code>.json` et traduire les valeurs (les clés françaises ne changent pas, ni les mots entre accolades).
+2. Ajouter une ligne à `LANGS` dans `crates/core/src/i18n.rs`.
+
+`cargo test --workspace` liste les textes oubliés. L'interface, les champs des projets, les presets et les outils MCP suivent.
 
 ## Licence
 

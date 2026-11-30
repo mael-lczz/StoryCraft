@@ -7,11 +7,16 @@ mod canvas;
 mod chrome;
 mod commands;
 mod dialogs;
+mod export;
 mod home;
 mod icons;
 #[cfg(target_os = "macos")]
 mod mac;
+mod newdoc;
 mod panels;
+mod settings;
+mod shots;
+mod snap;
 mod state;
 mod theme;
 mod widgets;

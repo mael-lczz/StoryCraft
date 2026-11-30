@@ -132,6 +132,18 @@ pub fn build(p: &Project, l: &Layout, assets: &Assets, index: usize, hide: Optio
     page
 }
 
+/// « Séquence 1 : Cuisine · 12 s », pour le plan qui doit l'afficher.
+pub fn sequence_head(p: &Project, i: usize) -> Option<String> {
+    let rank = p.sequence_rank(i)?;
+    let per = p.setup.per_page.max(1) as usize;
+    if !p.opens_sequence(i) && !i.is_multiple_of(per) {
+        return None;
+    }
+    let title = p.sequence_title(rank, p.lang);
+    let t = p.sequence_seconds(p.sequences[rank].id);
+    Some(if t > 0.0 { format!("{title} · {}", format_duration(t, p.lang)) } else { title })
+}
+
 /// Texte d'un champ d'une seule ligne.
 fn one_line(s: &str) -> String {
     fonts::nfc(s.trim()).replace(char::is_control, " ")
@@ -139,9 +151,9 @@ fn one_line(s: &str) -> String {
 
 fn header(page: &mut Page, p: &Project, l: &Layout, index: usize, hide: Option<&Slot>) {
     let base = MARGIN + 11.0;
-    let pag = format!("Page {} / {}", index + 1, p.page_count());
+    let pag = p.lang.fill("Page {n} / {total}", &[("n", &(index + 1)), ("total", &p.page_count())]);
     let total = p.total_seconds();
-    let info = if total > 0.0 { format!("Durée totale : {}   ·   {pag}", format_duration(total)) } else { pag };
+    let info = if total > 0.0 { format!("{}   ·   {pag}", p.lang.fill("Durée totale : {d}", &[("d", &format_duration(total, p.lang))])) } else { pag };
     let iw = fonts::width(FontId::Regular, 8.5, &info);
     page.scene.text(l.page_w - MARGIN - iw, base, 8.5, FontId::Regular, GREY, info);
     let max = l.page_w - 2.0 * MARGIN - iw - 16.0;
@@ -170,8 +182,8 @@ fn cell(page: &mut Page, p: &Project, l: &Layout, assets: &Assets, i: usize, sho
     s.line(rect.x0, rect.y0, rect.x1, rect.y0, 1.2, Rgba::INK);
     let base = rect.y0 + f * 1.35;
     let hf = f + 0.5;
-    let lab = "Plan ";
-    let lw = fonts::width(FontId::SemiBold, hf, lab);
+    let lab = format!("{} ", p.lang.tr("Plan"));
+    let lw = fonts::width(FontId::SemiBold, hf, &lab);
     s.text(rect.x0, base, hf, FontId::SemiBold, Rgba::INK, lab);
     let half = rect.x0 + rect.width() * 0.5;
     let num_rect = Rect::new(rect.x0 + lw, rect.y0 + 1.0, half - 4.0, rect.y0 + head_h(f) - 1.0);
@@ -179,15 +191,24 @@ fn cell(page: &mut Page, p: &Project, l: &Layout, assets: &Assets, i: usize, sho
     let shown = fonts::ellipsize(FontId::SemiBold, hf, &num, num_rect.width());
     let num_over = shown != num;
     let num_slot = Slot::Num(shot.id);
+    let num_end = num_rect.x0 + fonts::width(FontId::SemiBold, hf, &shown);
     if hide != Some(&num_slot) {
         s.text(num_rect.x0, base, hf, FontId::SemiBold, Rgba::INK, shown);
     }
-    let dl = "Durée";
+    let dl = p.lang.tr("Durée");
     let df = label_size(f);
     let dlw = fonts::width(FontId::SemiBold, df, dl) + f * 0.5;
     let dw = (f * 6.5).min(rect.width() * 0.5 - dlw);
     let dur_rect = Rect::new(rect.x1 - dw, rect.y0 + 1.0, rect.x1, rect.y0 + head_h(f) - 1.0);
     s.text(dur_rect.x0 - dlw, base, df, FontId::SemiBold, GREY, dl);
+    // Séquence, sur son premier plan et en tête de page.
+    if let Some(t) = sequence_head(p, i) {
+        let x = num_end + f * 1.2;
+        let room = dur_rect.x0 - dlw - f - x;
+        if room > f * 5.0 {
+            s.text(x, base, df, FontId::Regular, GREY, fonts::ellipsize(FontId::Regular, df, &one_line(&t), room));
+        }
+    }
     s.line(dur_rect.x0, base + f * 0.3, dur_rect.x1, base + f * 0.3, 0.4, RULE);
     let dur = one_line(&display_duration(&shot.duree));
     let shown = fonts::ellipsize(FontId::Regular, f, &dur, dw - 2.0);
@@ -273,13 +294,21 @@ fn draw_value(page: &mut Page, slot: Slot, fit: &Fitted, rect: Rect, hide: Optio
     page.zones.push(Zone { slot, rect, font: fit.font, bold: false, overflow: fit.overflow, multiline });
 }
 
-/// Toutes les pages, pour l'export.
+/// Toutes les pages.
 pub fn scenes(p: &Project, assets: &Assets) -> Vec<Scene> {
     let l = crate::layout(&p.setup);
     (0..p.page_count()).map(|i| build(p, &l, assets, i, None).scene).collect()
 }
 
 pub fn export_pdf(p: &Project, assets: &Assets) -> Result<Vec<u8>, String> {
+    let all: Vec<usize> = (0..p.page_count()).collect();
+    export_pdf_pages(p, assets, &all)
+}
+
+/// PDF des pages choisies (à partir de 0).
+pub fn export_pdf_pages(p: &Project, assets: &Assets, pages: &[usize]) -> Result<Vec<u8>, String> {
     let title = if p.title.trim().is_empty() { "Storyboard" } else { p.title.trim() };
-    crate::pdf::write(title, &scenes(p, assets), assets)
+    let l = crate::layout(&p.setup);
+    let scenes: Vec<Scene> = pages.iter().filter(|i| **i < p.page_count()).map(|i| build(p, &l, assets, *i, None).scene).collect();
+    crate::pdf::write(title, &scenes, assets)
 }

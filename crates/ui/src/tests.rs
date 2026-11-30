@@ -17,7 +17,10 @@ fn home() -> PathBuf {
         let _ = std::fs::remove_dir_all(&d);
         std::fs::create_dir_all(&d).unwrap();
         // SAFETY: fait une seule fois, avant toute lecture de la variable par les tests.
-        unsafe { std::env::set_var("STORYCRAFT_HOME", &d) };
+        unsafe {
+            std::env::set_var("STORYCRAFT_HOME", &d);
+            std::env::set_var("STORYCRAFT_LANG", "fr");
+        };
         d
     })
     .clone()
@@ -35,6 +38,8 @@ fn harness() -> H {
         .wgpu()
         .build_eframe(|cc| StoryApp::new(&cc.egui_ctx, Vec::new(), false));
     h.state_mut().recoveries.clear();
+    // Les gestes de ces tests visent des positions exactes.
+    h.state_mut().settings.snap = false;
     h.run_steps(3);
     h
 }
@@ -126,6 +131,7 @@ fn accueil_puis_nouveau_projet() {
     shot(&mut h, "01-accueil");
     run(&mut h, Cmd::New);
     shot(&mut h, "02-nouveau");
+    assert!(h.query_by_label("Modèle 9 cases 16:9, page\u{a0}paysage").is_some());
     key(&mut h, Key::Enter);
     assert!(h.state().open);
     assert_eq!(h.state().project.shots.len(), 2);
@@ -776,7 +782,7 @@ fn enregistrer_rouvrir_autosave_recuperation() {
 fn export_et_json_refuse() {
     let mut h = project();
     let pdf = home().join("out.pdf");
-    assert!(h.state_mut().export_pdf_to(&pdf));
+    assert!(h.state_mut().export_pdf_to(&pdf, ""));
     assert!(std::fs::read(&pdf).unwrap().starts_with(b"%PDF"));
     // L'import JSON n'existe plus : un tel fichier ne remplace pas le projet ouvert.
     let f = home().join("proto.json");
@@ -1002,4 +1008,337 @@ fn fenetre_agents() {
     assert_eq!(on, [true, false], "Claude Code connecté, Codex décoché");
     assert!(std::fs::read_to_string(d.join(".claude.json")).unwrap().contains("\"a\": 1"));
     shot(&mut h, "agents-connectes");
+}
+
+// --- V0.2 ----------------------------------------------------------------------------------------
+
+fn numbers(h: &H) -> String {
+    let p = &h.state().project;
+    (0..p.shots.len()).map(|i| p.shot_number(i)).collect::<Vec<_>>().join(" ")
+}
+
+#[test]
+fn nouveau_projet_regle() {
+    let mut h = harness();
+    run(&mut h, Cmd::New);
+    let t = h.get_by_label("Modèle 6 cases 16:9, page\u{a0}paysage").rect().center();
+    click(&mut h, t);
+    let p = h.get_by_label("4 cases").rect().center();
+    click(&mut h, p);
+    if let Some(Dialog::NewProject(d)) = h.state_mut().dialogs.last_mut() {
+        assert_eq!((d.setup.per_page, d.setup.orientation), (4, Orientation::Landscape));
+        d.title = "Nuit d'été".into();
+        d.shots = 10;
+        d.naming = Some("Pub TV".into());
+    }
+    h.run_steps(3);
+    shot(&mut h, "50-nouveau");
+    // Entrée enregistre le modèle sans fermer la fenêtre.
+    key(&mut h, Key::Enter);
+    assert!(h.state().user_templates.iter().any(|t| t.1.name == "Pub TV"));
+    assert!(matches!(h.state().dialogs.last(), Some(Dialog::NewProject(_))));
+    shot(&mut h, "51-nouveau-modele");
+    key(&mut h, Key::Enter);
+    let p = &h.state().project;
+    assert_eq!((p.title.as_str(), p.shots.len(), p.page_count()), ("Nuit d'été", 10, 3));
+    assert!(h.state().dirty, "un titre saisi ne se perd pas");
+    // Petite fenêtre : les boutons restent visibles.
+    h.state_mut().dirty = false;
+    h.set_size(vec2(960.0, 600.0));
+    run(&mut h, Cmd::New);
+    shot(&mut h, "52-nouveau-petit");
+    let b = h.get_by_label("Créer").rect();
+    assert!(b.max.x < 960.0 && b.max.y < 600.0, "{b:?}");
+}
+
+#[test]
+fn interface_en_anglais() {
+    let mut h = project();
+    h.state_mut().set_ui_lang(Some(Lang::EN));
+    h.run_steps(3);
+    assert_eq!(h.state().menu_state().lang, Lang::EN);
+    assert_eq!(h.state().project.lang, Lang::FR, "le projet garde sa langue");
+    assert!(h.state().templates[0].name.starts_with("2 frames"));
+    h.state_mut().preset_query = "woman running side".into();
+    h.run_steps(3);
+    shot(&mut h, "53-anglais");
+    let from = h.get_by_label("Woman running, side view").rect().center();
+    let to = at(&h, 0, 0.5, 0.5);
+    drag(&mut h, from, to);
+    assert_eq!(items(&h, 0)[0].name, "Woman running, side view");
+    // Le projet en anglais : pages et champs, en une étape d'annulation.
+    h.state_mut().tab = Tab::Page;
+    h.state_mut().mutate("", |p| p.set_lang(Lang::EN));
+    h.run_steps(3);
+    assert_eq!(h.state().project.setup.fields[6].label, "Shot size");
+    shot(&mut h, "54-projet-anglais");
+    run(&mut h, Cmd::Undo);
+    assert_eq!(h.state().project.lang, Lang::FR);
+    // Chaque écran, sans texte oublié.
+    for (c, name) in [(Cmd::Settings, "55-settings"), (Cmd::Agents, "56-agents-en"), (Cmd::New, "57-new"), (Cmd::Export, "58-export"), (Cmd::Shortcuts, "59-shortcuts"), (Cmd::About, "60-about")] {
+        run(&mut h, c);
+        shot(&mut h, name);
+        key(&mut h, Key::Escape);
+    }
+    for t in [Tab::Properties, Tab::Shot, Tab::Page, Tab::Fields] {
+        h.state_mut().tab = t;
+        h.run_steps(3);
+        shot(&mut h, &format!("61-{t:?}"));
+    }
+    run(&mut h, Cmd::Close);
+    h.state_mut().dialogs.clear();
+    h.state_mut().open = false;
+    h.run_steps(3);
+    shot(&mut h, "62-home");
+    h.state_mut().set_ui_lang(None);
+}
+
+#[test]
+fn parametres() {
+    let mut h = harness();
+    h.state_mut().settings = store::Settings { recent: Vec::new(), snap: true, ..Default::default() };
+    run(&mut h, Cmd::Settings);
+    shot(&mut h, "63-parametres");
+    let p = h.get_by_label("Magnétisme : bords, centres et objets").rect().center();
+    click(&mut h, p);
+    assert!(!h.state().settings.snap);
+    let p = h.get_by_label("Valeurs par défaut").rect().center();
+    click(&mut h, p);
+    let p = h.get_by_label("Focale").rect().center();
+    click(&mut h, p);
+    shot(&mut h, "64-parametres-defaut");
+    let (id, text) = h.state().settings_field.clone().unwrap();
+    assert_eq!((id.as_str(), text.lines().count()), ("focale", 6));
+    h.state_mut().settings.suggestions.entry("fr".into()).or_default().insert("focale".into(), vec!["18 mm".into(), "anamorphique".into()]);
+    h.state_mut().settings.template = "9-16:9-landscape".into();
+    let p = h.get_by_label("Agents IA (MCP)").rect().center();
+    click(&mut h, p);
+    h.state_mut().agent_rows.clear();
+    h.run_steps(2);
+    shot(&mut h, "65-parametres-agents");
+    key(&mut h, Key::Escape);
+    assert!(h.state().dialogs.is_empty());
+    run(&mut h, Cmd::New);
+    key(&mut h, Key::Enter);
+    let s = &h.state().project.setup;
+    assert_eq!((s.per_page, s.fields.iter().find(|f| f.id == "focale").unwrap().options.len()), (9, 2));
+    // Le bouton de l'accueil et celui de la barre ouvrent la même fenêtre.
+    let b = h.get_by_label("Paramètres…").rect().center();
+    click(&mut h, b);
+    assert!(matches!(h.state().dialogs.last(), Some(Dialog::Settings(_))));
+}
+
+#[test]
+fn plusieurs_plans_et_sequences() {
+    let mut h = project();
+    for _ in 0..4 {
+        run(&mut h, Cmd::AddShot);
+    }
+    run(&mut h, Cmd::PerPage(4));
+    let ids: Vec<u64> = h.state().project.shots.iter().map(|s| s.id).collect();
+    let tile = |h: &H, n: &str| h.get_by_label(&format!("Vignette plan {n}")).rect().center();
+    // Clic, puis Maj+clic : une plage.
+    let a = tile(&h, "1");
+    click(&mut h, a);
+    h.state_mut().click_shot(2, Modifiers::SHIFT);
+    h.run_steps(2);
+    assert_eq!(h.state().selected_shots(), ids[..3]);
+    // Cmd retire puis ajoute.
+    h.state_mut().click_shot(1, Modifiers::COMMAND);
+    assert_eq!(h.state().selected_shots(), [ids[0], ids[2]]);
+    h.state_mut().click_shot(1, Modifiers::COMMAND);
+    h.state_mut().tab = Tab::Shot;
+    h.run_steps(3);
+    shot(&mut h, "66-plusieurs-plans");
+    // Un champ changé l'est partout, en une étape.
+    let q = h.get_all_by_role(egui::accesskit::Role::MultilineTextInput).next().unwrap().rect().center();
+    click(&mut h, q);
+    type_text(&mut h, "Pluie");
+    assert!(h.state().project.shots[..3].iter().all(|s| s.value("action") == "Pluie") && h.state().project.shots[3].value("action").is_empty());
+    run(&mut h, Cmd::Undo);
+    assert!(h.state().project.shots[0].value("action").is_empty());
+    // Séquence nommée.
+    h.state_mut().project.shots[0].duree = "4".into();
+    run(&mut h, Cmd::NewSequence);
+    if let Some(Dialog::Name { text, .. }) = h.state_mut().dialogs.last_mut() {
+        *text = "Cuisine".into();
+    }
+    key(&mut h, Key::Enter);
+    assert_eq!(numbers(&h), "1A 1B 1C 1 2 3");
+    h.state_mut().activate(Some(ids[4]));
+    run(&mut h, Cmd::NewSequence);
+    key(&mut h, Key::Enter);
+    assert_eq!(numbers(&h), "1A 1B 1C 1 2A 2", "une séquence sans nom est permise");
+    h.run_steps(3);
+    shot(&mut h, "67-sequences");
+    // Glisser l'en-tête déplace toute la séquence.
+    let head = h.get_by_label("Séquence 1 : Cuisine").rect().center();
+    let last = h.get_by_label("Vignette plan 2").rect();
+    drag(&mut h, head, pos2(last.center().x, last.max.y - 3.0));
+    assert_eq!(numbers(&h), "1 1A 2 2A 2B 2C");
+    assert_eq!(h.state().project.sequences[1].name, "Cuisine");
+    run(&mut h, Cmd::Undo);
+    // Glisser un plan dans une séquence l'y ajoute.
+    let from = tile(&h, "2");
+    let into = h.get_by_label("Vignette plan 1A").rect();
+    drag(&mut h, from, pos2(into.center().x, into.max.y - 3.0));
+    assert_eq!(numbers(&h), "1A 1B 1C 1D 1 2A");
+    run(&mut h, Cmd::Undo);
+    // Supprimer, dupliquer et décaler à plusieurs.
+    h.state_mut().activate(Some(ids[0]));
+    h.state_mut().click_shot(1, Modifiers::SHIFT);
+    run(&mut h, Cmd::DuplicateShot);
+    assert_eq!((numbers(&h).as_str(), h.state().selected_shots().len()), ("1A 1B 1C 1D 1E 1 2A 2", 2));
+    run(&mut h, Cmd::DeleteShot);
+    assert_eq!(numbers(&h), "1A 1B 1C 1 2A 2");
+    h.state_mut().activate(Some(ids[0]));
+    h.state_mut().click_shot(1, Modifiers::SHIFT);
+    run(&mut h, Cmd::ShotDown);
+    assert_eq!(h.state().project.shots.iter().take(3).map(|s| s.id).collect::<Vec<_>>(), [ids[2], ids[0], ids[1]]);
+    run(&mut h, Cmd::ShotUp);
+    run(&mut h, Cmd::ShotUp);
+    assert_eq!(h.state().project.shots[0].id, ids[0]);
+    // La page suit : numéro et séquence du premier plan.
+    let t = page::sequence_head(&h.state().project, 0).unwrap();
+    assert_eq!(t, "Séquence 1 : Cuisine · 4 s");
+    run(&mut h, Cmd::DissolveSequence);
+    assert_eq!(h.state().project.sequences.len(), 1);
+    run(&mut h, Cmd::SelectAllShots);
+    run(&mut h, Cmd::DeleteShot);
+    assert_eq!(h.state().project.shots.len(), 1);
+}
+
+#[test]
+fn magnetisme_aligner_repartir() {
+    let mut h = project();
+    h.state_mut().settings.snap = true;
+    key(&mut h, Key::M);
+    let (a, b) = (at(&h, 0, 0.1, 0.1), at(&h, 0, 0.3, 0.4));
+    drag(&mut h, a, b);
+    let first = items(&h, 0)[0].bounds().unwrap();
+    // Tracer près du bord droit du premier s'y accroche.
+    let (a, b) = (at(&h, 0, 0.302, 0.6), at(&h, 0, 0.498, 0.8));
+    drag(&mut h, a, b);
+    let second = items(&h, 0)[1].bounds().unwrap();
+    assert!((second.x0 - first.x1).abs() < 1e-6 && (second.x1 - 800.0).abs() < 1e-6, "bord puis centre de la case : {second:?}");
+    // Déplacer : accroché au bord gauche du premier, repères visibles pendant le geste.
+    key(&mut h, Key::V);
+    let grab = at(&h, 0, 0.4, 0.7);
+    let target = grab + (at(&h, 0, 0.103, 0.7) - at(&h, 0, 0.3, 0.7));
+    h.event(Event::PointerMoved(grab));
+    h.step();
+    button(&mut h, grab, true, Modifiers::NONE);
+    for i in 1..=6 {
+        h.event(Event::PointerMoved(grab + (target - grab) * (i as f32 / 6.0)));
+        h.step();
+    }
+    let now = items(&h, 0)[1].bounds().unwrap();
+    assert!((now.x0 - first.x0).abs() < 1e-2, "{first:?} {now:?} {:?}", h.state().guides);
+    assert!(!h.state().guides.is_empty());
+    shot(&mut h, "68-magnetisme");
+    button(&mut h, target, false, Modifiers::NONE);
+    h.run_steps(2);
+    assert!(h.state().guides.is_empty());
+    // Cmd pendant le geste suspend l'accroche ; réglage coupé aussi.
+    run(&mut h, Cmd::ToggleSnap);
+    let was = items(&h, 0)[1].bounds().unwrap();
+    let c = h.state().test_handle(0.5, 0.5);
+    drag(&mut h, c, c + vec2(2.0, 0.0) + vec2(3.0, 0.0));
+    assert!((items(&h, 0)[1].bounds().unwrap().x0 - was.x0).abs() > 1.0);
+    // Aligner et répartir trois objets.
+    key(&mut h, Key::M);
+    let (a, b) = (at(&h, 0, 0.8, 0.15), at(&h, 0, 0.95, 0.3));
+    drag(&mut h, a, b);
+    key(&mut h, Key::V);
+    run(&mut h, Cmd::SelectAll);
+    h.run_steps(2);
+    h.state_mut().tab = Tab::Properties;
+    h.run_steps(2);
+    shot(&mut h, "69-aligner");
+    run(&mut h, Cmd::Align(None, Some(0.0)));
+    let tops: Vec<f64> = items(&h, 0).iter().map(|n| n.bounds().unwrap().y0).collect();
+    assert!(tops.iter().all(|t| (t - tops[0]).abs() < 1e-6) && (tops[0] - first.y0).abs() < 1e-6, "{tops:?}");
+    let b = h.get_by_label("Répartir horizontalement").rect().center();
+    click(&mut h, b);
+    let mut x: Vec<kurbo::Rect> = items(&h, 0).iter().map(|n| n.bounds().unwrap()).collect();
+    x.sort_by(|a, b| a.center().x.total_cmp(&b.center().x));
+    assert!(((x[1].x0 - x[0].x1) - (x[2].x0 - x[1].x1)).abs() < 1e-6, "{x:?}");
+    // Dans la case : d'un bloc, les écarts ne changent pas.
+    h.state_mut().align_frame = true;
+    run(&mut h, Cmd::Align(Some(0.5), None));
+    let y: Vec<kurbo::Rect> = items(&h, 0).iter().map(|n| n.bounds().unwrap()).collect();
+    let all = y.iter().copied().reduce(|a, b| a.union(b)).unwrap();
+    assert!((all.center().x - 800.0).abs() < 1e-6);
+    run(&mut h, Cmd::Undo);
+    run(&mut h, Cmd::Undo);
+    run(&mut h, Cmd::Undo);
+    assert_eq!(items(&h, 0)[0].bounds().unwrap(), first);
+}
+
+#[test]
+fn exports() {
+    let mut h = project();
+    for _ in 0..3 {
+        run(&mut h, Cmd::AddShot);
+    }
+    h.state_mut().set_slot(&page::Slot::Title, "Film".into());
+    run(&mut h, Cmd::Export);
+    h.run_steps(2);
+    shot(&mut h, "70-export");
+    if let Some(Dialog::Export(a)) = h.state_mut().dialogs.last_mut() {
+        a.pages = "7".into();
+    }
+    h.run_steps(2);
+    key(&mut h, Key::Enter);
+    assert!(matches!(h.state().dialogs.last(), Some(Dialog::Export(_))), "pages impossibles : rien ne part");
+    for (l, name) in [("PNG", "71-export-png"), ("CSV", "72-export-csv")] {
+        let b = h.get_by_label(l).rect().center();
+        click(&mut h, b);
+        shot(&mut h, name);
+    }
+    key(&mut h, Key::Escape);
+    let d = home().join("images");
+    let args = ExportArgs { format: Format::Image(export::ImageKind::Png), pages: String::new(), selected: false, width: 320, sep: ';' };
+    assert!(h.state_mut().export_images_to(&d, &args));
+    let mut names: Vec<String> = std::fs::read_dir(&d).unwrap().flatten().map(|e| e.file_name().to_string_lossy().into_owned()).collect();
+    names.sort();
+    assert_eq!(names, ["Film-01-1.png", "Film-02-2.png", "Film-03-3.png", "Film-04-4.png", "Film-05-5.png"]);
+    h.state_mut().click_shot(3, Modifiers::NONE);
+    h.state_mut().click_shot(4, Modifiers::SHIFT);
+    let d2 = home().join("images2");
+    assert!(h.state_mut().export_images_to(&d2, &ExportArgs { selected: true, ..args }));
+    assert_eq!(std::fs::read_dir(&d2).unwrap().count(), 2);
+    let csv = home().join("plans.csv");
+    assert!(h.state_mut().export_csv_to(&csv, ';'));
+    assert_eq!(std::fs::read_to_string(&csv).unwrap().lines().count(), 6);
+    let pdf = home().join("deux.pdf");
+    assert!(h.state_mut().export_pdf_to(&pdf, "2-3"));
+    assert!(std::fs::read(&pdf).unwrap().starts_with(b"%PDF"));
+}
+
+#[test]
+fn accueil_vignettes() {
+    let mut h = project();
+    let i = presets::search("femme debout face", None)[0];
+    let id = h.state().project.shots[0].id;
+    h.state_mut().drop_preset(&PresetRef::Builtin(i), id, kurbo::Point::new(800.0, 450.0));
+    let f = home().join("Vignette.storycraft");
+    assert!(h.state_mut().save_to(&f));
+    let gone = home().join("disparu.storycraft");
+    h.state_mut().settings.recent = vec![f.clone(), gone.clone()];
+    run(&mut h, Cmd::Close);
+    for _ in 0..100 {
+        h.run_steps(2);
+        if h.state().recents.cards.len() == 2 {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+    h.run_steps(2);
+    let cards = &h.state().recents.cards;
+    assert!(cards[&f].tex.is_some() && !cards[&gone].exists);
+    shot(&mut h, "73-accueil");
+    let p = h.get_by_label("Vignette").rect().center();
+    click(&mut h, p);
+    assert!(h.state().open && h.state().path.as_ref() == Some(&f));
 }
