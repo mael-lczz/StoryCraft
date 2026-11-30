@@ -124,6 +124,7 @@ impl StoryApp {
 
     pub fn reveal_shot(&mut self, id: u64) {
         self.refresh_layout();
+        self.grid_reveal = self.grid.then_some(id);
         if let Some((pg, f)) = self.shot_frame(id) {
             let r = self.rect_screen(pg, f);
             if !self.canvas_rect.intersects(r.shrink(r.height() * 0.3)) || !self.canvas_rect.contains(r.center()) {
@@ -212,7 +213,7 @@ impl StoryApp {
     pub fn canvas(&mut self, ui: &mut egui::Ui) {
         // Les barres et panneaux, dessinés avant, ont pu changer les réglages pendant cette image.
         self.refresh_layout();
-        let frame = egui::Frame::new().fill(theme::CANVAS);
+        let frame = egui::Frame::new().fill(theme::canvas());
         egui::CentralPanel::default().frame(frame).show(ui, |ui| {
             let rect = ui.max_rect();
             let resized = self.canvas_rect != rect;
@@ -249,6 +250,7 @@ impl StoryApp {
             }
             self.current_page = nearest.1;
 
+            self.composition(ui);
             self.shot_overlays(ui);
             self.tools(ui, &resp);
             self.selection_overlay(ui);
@@ -280,6 +282,24 @@ impl StoryApp {
         self.pan.x = self.pan.x.clamp(-w.max(0.0), w.max(0.0));
     }
 
+    /// Calque fantôme et repères, sur les cases visibles.
+    fn composition(&mut self, ui: &egui::Ui) {
+        let g = self.settings.guides;
+        if !(self.settings.ghost || g.thirds || g.center || g.safe || g.vertical) {
+            return;
+        }
+        let mut frames: Vec<(u64, egui::Rect)> = Vec::new();
+        for (pg, c) in self.pages.iter().filter(|(_, c)| c.tex.is_some()) {
+            frames.extend(c.page.cells.iter().map(|cell| (cell.shot, self.rect_screen(*pg, cell.frame))));
+        }
+        for (shot, f) in frames {
+            if self.settings.ghost && self.active == Some(shot) {
+                self.paint_ghost(ui, f);
+            }
+            self.paint_guides(ui, f);
+        }
+    }
+
     /// Contour du plan actif, poignée de déplacement, avertissements et cases vides.
     fn shot_overlays(&mut self, ui: &mut egui::Ui) {
         let visible: Vec<usize> = self.pages.iter().filter(|(_, c)| c.tex.is_some()).map(|(i, _)| *i).collect();
@@ -298,7 +318,7 @@ impl StoryApp {
             for z in over {
                 let r = self.rect_screen(pg, z.rect);
                 let at = pos2(r.max.x - 5.0, r.min.y + 6.0);
-                self.icons.paint(ui.painter(), "sc-warn", at, 12.0, theme::WARN);
+                self.icons.paint(ui.painter(), "sc-warn", at, 12.0, theme::warn());
                 ui.interact(egui::Rect::from_center_size(at, vec2(14.0, 14.0)), ui.scope_id().with(("over", format!("{:?}", z.slot))), Sense::hover())
                     .on_hover_text(tr("Le texte ne tient pas en entier. Raccourcis-le, ou réduis le nombre de cases ou de champs."));
             }
@@ -308,8 +328,14 @@ impl StoryApp {
                 let active = self.active == Some(cell.shot);
                 if active || self.shot_sel.contains(&cell.shot) {
                     let f = self.rect_screen(pg, cell.frame);
-                    let c = if active { theme::ACCENT } else { theme::ACCENT.gamma_multiply(0.55) };
+                    let c = if active { theme::accent() } else { theme::accent().gamma_multiply(0.55) };
                     ui.painter().rect_stroke(f.expand(1.5), 1.0, Stroke::new(1.5, c), egui::StrokeKind::Outside);
+                }
+                // Statut, à côté de la case : il ne s'imprime pas.
+                if let Some(s) = self.project.shots.get(idx).map(|s| s.status).filter(|s| *s != Status::Todo) {
+                    let at = pos2(r.min.x - 9.0, r.min.y + 26.0);
+                    ui.painter().circle_filled(at, 5.0, theme::to_egui(s.color()));
+                    ui.interact(egui::Rect::from_center_size(at, vec2(14.0, 14.0)), ui.scope_id().with(("status", cell.shot)), Sense::hover()).on_hover_text(s.label(i18n::ui()));
                 }
                 // Poignée pour réordonner, dans la marge de la case.
                 let grip = egui::Rect::from_center_size(pos2(r.min.x - 9.0, r.min.y + 8.0), vec2(16.0, 18.0));
@@ -319,7 +345,7 @@ impl StoryApp {
                     .on_hover_text(tr("Glisser pour déplacer le plan"));
                 let hover = ui.input(|i| i.pointer.hover_pos()).is_some_and(|p| r.expand(18.0).contains(p));
                 if hover || g.dragged() {
-                    let c = if g.hovered() || g.dragged() { theme::ACCENT } else { theme::DISABLED };
+                    let c = if g.hovered() || g.dragged() { theme::accent() } else { theme::disabled() };
                     self.icons.paint(ui.painter(), "sc-grip", grip.center(), 14.0, c);
                 }
                 if g.drag_started() {
@@ -338,7 +364,7 @@ impl StoryApp {
                 let cell = self.layout.cells[used];
                 let f = self.rect_screen(pg, self.layout.frame + cell.origin().to_vec2());
                 let r = ui.interact(f, ui.scope_id().with(("add", pg)), Sense::click()).on_hover_cursor(CursorIcon::PointingHand);
-                let col = if r.hovered() { theme::ACCENT } else { Color32::from_gray(190) };
+                let col = if r.hovered() { theme::accent() } else { Color32::from_gray(190) };
                 ui.painter().rect_stroke(f, 3.0, Stroke::new(1.0, col), egui::StrokeKind::Inside);
                 self.icons.paint(ui.painter(), "plus", f.center() - vec2(0.0, 10.0), 18.0, col);
                 ui.painter().text(f.center() + vec2(0.0, 12.0), Align2::CENTER_CENTER, tr("Ajouter un plan"), FontId::proportional(12.0), col);
@@ -407,7 +433,7 @@ impl StoryApp {
                 if self.zone_at(pos).is_some() { CursorIcon::Text } else { CursorIcon::Default }
             }
             Tool::Text => CursorIcon::Text,
-            Tool::Pen | Tool::Line | Tool::Rect | Tool::Ellipse | Tool::Polygon => CursorIcon::Crosshair,
+            Tool::Pen | Tool::Line | Tool::Rect | Tool::Ellipse | Tool::Polygon | Tool::Eyedropper => CursorIcon::Crosshair,
             Tool::Select => match self.handle_at(pos) {
                 Some(HandleHit::Rotate) => CursorIcon::Alias,
                 Some(HandleHit::Scale(u, v)) => {
@@ -568,6 +594,7 @@ impl StoryApp {
                 let id = self.selection[0];
                 self.start_text(shot, id, true);
             }
+            Tool::Eyedropper => self.pick_color(shot, p, mods.shift),
             Tool::Hand | Tool::Zoom => {}
         }
     }
@@ -1158,10 +1185,10 @@ impl StoryApp {
 
     fn selection_overlay(&mut self, ui: &mut egui::Ui) {
         let painter = ui.painter().clone();
-        let blue = Stroke::new(1.2, theme::HANDLE);
+        let blue = Stroke::new(1.2, theme::handle());
         let square = |p: Pos2, filled: bool| {
             let r = egui::Rect::from_center_size(p, vec2(7.0, 7.0));
-            painter.rect(r, 1.0, if filled { theme::HANDLE } else { Color32::WHITE }, blue, egui::StrokeKind::Middle);
+            painter.rect(r, 1.0, if filled { theme::handle() } else { Color32::WHITE }, blue, egui::StrokeKind::Middle);
         };
         if let (Some(pen), pos) = (self.pen.clone(), ui.input(|i| i.pointer.hover_pos())) {
             let shot = pen.shot;
@@ -1180,8 +1207,8 @@ impl StoryApp {
                 if i + 1 == pen.anchors.len() {
                     for h in [a.hin, a.hout].into_iter().flatten() {
                         let q = self.sp(shot, h);
-                        painter.line_segment([p, q], Stroke::new(1.0, theme::HANDLE));
-                        painter.circle_filled(q, 3.0, theme::HANDLE);
+                        painter.line_segment([p, q], Stroke::new(1.0, theme::handle()));
+                        painter.circle_filled(q, 3.0, theme::handle());
                     }
                 }
                 square(p, i + 1 == pen.anchors.len());
@@ -1190,11 +1217,11 @@ impl StoryApp {
         let Some(shot) = self.active else { return };
         if let Some(m) = self.marquee {
             let r = egui::Rect::from_two_pos(self.sp(shot, m.origin()), self.sp(shot, Point::new(m.x1, m.y1)));
-            painter.rect(r, 0.0, Color32::from_rgba_unmultiplied(0x4f, 0x80, 0xff, 26), Stroke::new(1.0, theme::HANDLE), egui::StrokeKind::Middle);
+            painter.rect(r, 0.0, Color32::from_rgba_unmultiplied(0x4f, 0x80, 0xff, 26), Stroke::new(1.0, theme::handle()), egui::StrokeKind::Middle);
         }
         for g in self.guides.clone() {
             let (a, b) = if g.vertical { (Point::new(g.at, g.from), Point::new(g.at, g.to)) } else { (Point::new(g.from, g.at), Point::new(g.to, g.at)) };
-            painter.line_segment([self.sp(shot, a), self.sp(shot, b)], Stroke::new(1.0, theme::GUIDE));
+            painter.line_segment([self.sp(shot, a), self.sp(shot, b)], Stroke::new(1.0, theme::guide()));
         }
         if self.selection.is_empty() {
             return;
@@ -1211,8 +1238,8 @@ impl StoryApp {
                         if sel {
                             for h in [a.hin, a.hout].into_iter().flatten() {
                                 let q = self.sp(shot, h);
-                                painter.line_segment([p, q], Stroke::new(1.0, theme::HANDLE));
-                                painter.circle_filled(q, 3.5, theme::HANDLE);
+                                painter.line_segment([p, q], Stroke::new(1.0, theme::handle()));
+                                painter.circle_filled(q, 3.5, theme::handle());
                             }
                         }
                         square(p, sel);
@@ -1230,9 +1257,9 @@ impl StoryApp {
         {
             // Étendue entière de l'image, en pointillé.
             let c = [(0.0, 0.0), (i.w, 0.0), (i.w, i.h), (0.0, i.h), (0.0, 0.0)].map(|(x, y)| self.sp(shot, i.m * Point::new(x, y)));
-            painter.extend(egui::Shape::dashed_line(&c, Stroke::new(1.0, theme::ACCENT), 5.0, 4.0));
+            painter.extend(egui::Shape::dashed_line(&c, Stroke::new(1.0, theme::accent()), 5.0, 4.0));
         }
-        let col = if self.crop.is_some() { theme::ACCENT } else { theme::HANDLE };
+        let col = if self.crop.is_some() { theme::accent() } else { theme::handle() };
         let st = Stroke::new(1.2, col);
         let c: Vec<Pos2> = [(0.0, 0.0), (1.0, 0.0), (1.0, 1.0), (0.0, 1.0), (0.0, 0.0)].iter().map(|(u, v)| self.sp(shot, o.at(*u, *v))).collect();
         painter.line(c, st);
@@ -1280,14 +1307,14 @@ impl StoryApp {
         let Some(pos) = ui.input(|i| i.pointer.interact_pos().or(i.pointer.latest_pos())) else { return };
         // Fichiers glissés depuis le Finder.
         if ui.input(|i| !i.raw.hovered_files.is_empty()) {
-            ui.painter().rect_stroke(self.canvas_rect.shrink(3.0), 4.0, Stroke::new(2.0, theme::ACCENT), egui::StrokeKind::Inside);
+            ui.painter().rect_stroke(self.canvas_rect.shrink(3.0), 4.0, Stroke::new(2.0, theme::accent()), egui::StrokeKind::Inside);
         }
         let Some(hover) = resp.dnd_hover_payload::<Payload>() else { return };
         match &*hover {
             Payload::Preset(r) => {
                 if let Some((shot, p)) = self.frame_at(pos) {
                     if let Some((pg, f)) = self.shot_frame(shot) {
-                        ui.painter().rect_stroke(self.rect_screen(pg, f).expand(2.0), 2.0, Stroke::new(2.5, theme::ACCENT), egui::StrokeKind::Outside);
+                        ui.painter().rect_stroke(self.rect_screen(pg, f).expand(2.0), 2.0, Stroke::new(2.5, theme::accent()), egui::StrokeKind::Outside);
                     }
                     if resp.dnd_release_payload::<Payload>().is_some() {
                         let r = r.clone();
@@ -1303,7 +1330,7 @@ impl StoryApp {
                 let r = self.rect_screen(pg, self.layout.cells[i % per]);
                 let vertical = self.layout.cols == 1;
                 let after = if vertical { pos.y > r.center().y } else { pos.x > r.center().x };
-                let st = Stroke::new(3.0, theme::ACCENT);
+                let st = Stroke::new(3.0, theme::accent());
                 if vertical {
                     ui.painter().hline(r.x_range(), if after { r.max.y + 5.0 } else { r.min.y - 5.0 }, st);
                 } else {
@@ -1413,8 +1440,8 @@ impl StoryApp {
         let at = egui::Rect::from_min_size(pos2(r.min.x - 2.0, r.center().y - min_h / 2.0), vec2(w, min_h));
         let out = ui
             .scope_builder(egui::UiBuilder::new().max_rect(at), |ui| {
-                ui.visuals_mut().widgets.inactive.bg_stroke = Stroke::new(1.0, theme::ACCENT);
-                ui.visuals_mut().selection.stroke = Stroke::new(1.5, theme::ACCENT);
+                ui.visuals_mut().widgets.inactive.bg_stroke = Stroke::new(1.0, theme::accent());
+                ui.visuals_mut().selection.stroke = Stroke::new(1.5, theme::accent());
                 ui.add(te.min_size(vec2(w, min_h)))
             })
             .inner;
@@ -1513,7 +1540,7 @@ impl StoryApp {
         };
         let out = ui
             .scope_builder(egui::UiBuilder::new().max_rect(at), |ui| {
-                ui.visuals_mut().selection.stroke = Stroke::new(1.5, theme::HANDLE);
+                ui.visuals_mut().selection.stroke = Stroke::new(1.5, theme::handle());
                 ui.add(
                     egui::TextEdit::multiline(&mut text)
                         .id(id)

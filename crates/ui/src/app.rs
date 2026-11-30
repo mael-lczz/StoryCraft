@@ -12,8 +12,6 @@ use std::time::{Duration, Instant};
 use storycraft_core::store::{self, Settings, Template, UserPreset};
 use storycraft_core::*;
 
-const AUTOSAVE_DELAY: Duration = Duration::from_secs(4);
-
 pub struct StoryApp {
     pub project: Project,
     pub assets: Assets,
@@ -43,7 +41,26 @@ pub struct StoryApp {
     pub field_edit: Option<FieldEdit>,
     pub text_edit: Option<TextEditing>,
     pub clipboard: Vec<Node>,
+    /// Images des objets copiés : elles suivent d'un projet à l'autre.
+    pub clipboard_assets: Assets,
+    /// Plans copiés, sous forme de projet.
+    pub shot_clipboard: Option<(Project, Assets)>,
+    pub clip: crate::clip::Clip,
+    /// Texte posé dans le presse-papiers du système par notre dernière copie.
+    pub clip_mark: Option<String>,
     pub paste_count: u32,
+    /// Couleur que la pipette doit prendre, et outil à retrouver ensuite.
+    pub picking: Option<(PickTarget, Tool)>,
+    /// Vue grille, et largeur de ses vignettes.
+    pub grid: bool,
+    pub grid_size: f32,
+    /// Plan à faire apparaître dans la grille.
+    pub grid_reveal: Option<u64>,
+    pub find: Option<crate::find::FindBar>,
+    /// Commande dont on attend le nouveau raccourci.
+    pub recording: Option<Cmd>,
+    pub keys_query: String,
+    pub updates: crate::updates::Updates,
 
     pub zoom: f32,
     pub pan: egui::Vec2,
@@ -105,6 +122,8 @@ impl StoryApp {
         theme::install(ctx);
         let settings = Settings::load();
         i18n::set_ui(settings.ui_lang());
+        theme::choose(ctx, settings.theme);
+        commands::set_custom(&settings.shortcuts);
         let project = Project::default();
         let layout = storycraft_core::layout(&project.setup);
         let mut app = StoryApp {
@@ -133,7 +152,19 @@ impl StoryApp {
             field_edit: None,
             text_edit: None,
             clipboard: Vec::new(),
+            clipboard_assets: Assets::default(),
+            shot_clipboard: None,
+            clip: if native_menu { crate::clip::Clip::System } else { crate::clip::Clip::Memory(Default::default()) },
+            clip_mark: None,
             paste_count: 0,
+            picking: None,
+            grid: false,
+            grid_size: 220.0,
+            grid_reveal: None,
+            find: None,
+            recording: None,
+            keys_query: String::new(),
+            updates: Default::default(),
             zoom: 1.0,
             pan: egui::Vec2::ZERO,
             fit: true,
@@ -316,6 +347,11 @@ impl StoryApp {
         self.active = self.project.shots.first().map(|s| s.id);
         self.shot_sel = self.active.into_iter().collect();
         self.seq_rename = None;
+        self.picking = None;
+        self.grid = false;
+        if let Some(f) = &mut self.find {
+            f.at = 0;
+        }
         self.pages.clear();
         self.thumbs.clear();
         self.rev += 1;
@@ -355,6 +391,7 @@ impl StoryApp {
                 } else {
                     self.settings.push_recent(path);
                     let _ = self.settings.save();
+                    self.keep_version(Duration::ZERO);
                 }
             }
             Err(e) => {
@@ -391,7 +428,15 @@ impl StoryApp {
         self.settings.push_recent(p);
         self.remember_dir(p);
         self.clear_recovery();
+        self.keep_version(store::VERSION_GAP_SAVE);
         Ok(())
+    }
+
+    /// Ajoute une version à l'historique du projet, s'il a un fichier.
+    pub fn keep_version(&self, gap: Duration) -> bool {
+        let Some(p) = &self.path else { return false };
+        // L'historique est un plus : son échec n'empêche jamais d'enregistrer.
+        store::keep_version(p, &self.project, &self.assets, gap, self.settings.versions).unwrap_or(false)
     }
 
     pub fn save_to(&mut self, p: &Path) -> bool {
@@ -416,10 +461,20 @@ impl StoryApp {
     }
 
     pub fn dialog(&self) -> rfd::FileDialog {
+        self.dialog_in(&[self.path.as_ref().and_then(|p| p.parent()).map(Path::to_path_buf), self.settings.save_dir.clone(), self.settings.last_dir.clone()])
+    }
+
+    /// Dialogue d'export : le dossier choisi dans les paramètres passe en premier.
+    pub fn dialog_export(&self) -> rfd::FileDialog {
+        self.dialog_in(&[self.settings.export_dir.clone(), self.path.as_ref().and_then(|p| p.parent()).map(Path::to_path_buf), self.settings.last_dir.clone()])
+    }
+
+    /// Ouvre sur le premier dossier qui existe.
+    fn dialog_in(&self, dirs: &[Option<PathBuf>]) -> rfd::FileDialog {
         let d = rfd::FileDialog::new();
-        match self.path.as_ref().and_then(|p| p.parent()).map(Path::to_path_buf).or_else(|| self.settings.last_dir.clone()) {
-            Some(dir) if dir.is_dir() => d.set_directory(dir),
-            _ => d,
+        match dirs.iter().flatten().find(|d| d.is_dir()) {
+            Some(dir) => d.set_directory(dir),
+            None => d,
         }
     }
 
@@ -462,6 +517,13 @@ impl StoryApp {
                 }
             }
             After::OpenPath(p) => self.open_path(&p),
+            After::OpenVersion(p) => match store::load_version(&p) {
+                Ok((p, a)) => {
+                    self.set_project(p, a, None);
+                    self.touch();
+                }
+                Err(e) => self.error(tr("Ouverture impossible"), e),
+            },
             After::Home => {
                 self.clear_recovery();
                 self.dirty = false;
@@ -483,6 +545,9 @@ impl StoryApp {
     }
 
     fn write_recovery(&mut self) {
+        if !self.settings.recovery {
+            return;
+        }
         if store::save(&self.recovery_path, &self.project, &self.assets).is_ok() {
             self.recovery_rev = self.rev;
         }
@@ -502,6 +567,7 @@ impl StoryApp {
                             self.dirty = false;
                             self.history.key.clear();
                             self.clear_recovery();
+                            self.keep_version(store::VERSION_GAP_AUTO);
                         }
                         Err(e) => {
                             self.last_saved_rev = self.rev;
@@ -524,10 +590,11 @@ impl StoryApp {
             return;
         }
         let since = self.last_change.elapsed();
-        if since >= AUTOSAVE_DELAY {
+        let delay = Duration::from_secs(self.settings.autosave_delay.max(1) as u64);
+        if since >= delay {
             self.autosave();
         } else {
-            ctx.request_repaint_after(AUTOSAVE_DELAY - since + Duration::from_millis(30));
+            ctx.request_repaint_after(delay - since + Duration::from_millis(30));
         }
     }
 
@@ -546,6 +613,12 @@ impl StoryApp {
             shots: self.show_shots,
             snap: self.settings.snap,
             lang: i18n::ui(),
+            page: self.project.setup.page,
+            status: self.common_status(),
+            guides: self.settings.guides,
+            ghost: self.settings.ghost,
+            grid: self.grid,
+            keys: commands::revision(),
         }
     }
 
@@ -573,8 +646,10 @@ impl StoryApp {
             return;
         }
         let typing = ctx.text_edit_focused();
-        for cmd in commands::WITH_SHORTCUT {
-            let Some(sc) = commands::shortcut(cmd) else { continue };
+        // Les plus précis d'abord : egui accepte ⇧⌘S pour ⌘S.
+        let mut list: Vec<(Cmd, egui::KeyboardShortcut)> = commands::bindable().into_iter().filter_map(|c| commands::shortcut(&c).map(|s| (c, s))).collect();
+        list.sort_by_key(|(_, s)| std::cmp::Reverse(s.modifiers.shift as u8 + s.modifiers.alt as u8 + s.modifiers.command as u8));
+        for (cmd, sc) in &list {
             let edit_cmd = matches!(
                 cmd,
                 Cmd::Cut | Cmd::Copy | Cmd::Paste | Cmd::SelectAll | Cmd::Forward | Cmd::Backward | Cmd::ToFront | Cmd::ToBack
@@ -582,8 +657,13 @@ impl StoryApp {
             if typing && edit_cmd {
                 continue;
             }
-            let mut hit = ctx.input_mut(|i| i.consume_shortcut(&sc));
-            if *cmd == Cmd::ZoomIn {
+            let simple = !commands::works_while_typing(sc);
+            // Une touche seule doit l'être vraiment.
+            if simple && (typing || !self.open || ctx.input(|i| i.modifiers.shift != sc.modifiers.shift || i.modifiers.alt != sc.modifiers.alt)) {
+                continue;
+            }
+            let mut hit = ctx.input_mut(|i| i.consume_shortcut(sc));
+            if *cmd == Cmd::ZoomIn && commands::default_shortcut(cmd).as_ref() == Some(sc) {
                 hit |= ctx.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, egui::Key::Equals));
             }
             if hit {
@@ -599,7 +679,7 @@ impl StoryApp {
             match e {
                 egui::Event::Copy => self.run(ctx, Cmd::Copy),
                 egui::Event::Cut => self.run(ctx, Cmd::Cut),
-                egui::Event::Paste(_) => self.run(ctx, Cmd::Paste),
+                egui::Event::Paste(_) | egui::Event::PasteImage(_) => self.run(ctx, Cmd::Paste),
                 egui::Event::Key { key, pressed: true, modifiers, .. } if !modifiers.command && !modifiers.alt && !modifiers.ctrl => {
                     self.plain_key(ctx, key, modifiers.shift);
                 }
@@ -620,12 +700,18 @@ impl StoryApp {
                     if p.anchors.is_empty() {
                         self.pen = None;
                     }
+                } else if self.grid && self.selection.is_empty() {
+                    self.run(ctx, Cmd::DeleteShot);
                 } else {
                     self.run(ctx, Cmd::Delete);
                 }
             }
             Escape => {
-                if self.pen.is_some() {
+                if self.picking.is_some() {
+                    self.end_picking();
+                } else if self.find.is_some() {
+                    self.find = None;
+                } else if self.pen.is_some() {
                     self.end_pen(false);
                 } else if self.crop.is_some() {
                     self.crop = None;
@@ -648,11 +734,6 @@ impl StoryApp {
                 };
                 self.nudge(v.into());
             }
-            _ if !shift => {
-                if let Some(t) = Tool::from_key(key) {
-                    self.set_tool(t);
-                }
-            }
             _ => {}
         }
     }
@@ -669,6 +750,13 @@ impl StoryApp {
     /// Exécute une commande venue du menu natif : un champ de saisie actif la reçoit d'abord.
     #[cfg(target_os = "macos")]
     fn native_command(&mut self, ctx: &Context, cmd: Cmd) {
+        // Le menu prend les touches avant la fenêtre des raccourcis.
+        if self.recording.is_some() {
+            if let Some(s) = commands::shortcut(&cmd) {
+                self.record(s);
+            }
+            return;
+        }
         if ctx.text_edit_focused() {
             let key = |key, shift: bool| {
                 let modifiers = egui::Modifiers { command: true, mac_cmd: true, shift, ..Default::default() };
@@ -707,14 +795,26 @@ impl StoryApp {
 
     fn dropped_files(&mut self, ctx: &Context) {
         let (files, pos) = ctx.input(|i| (i.raw.dropped_files.clone(), i.pointer.latest_pos()));
+        let mut images = Vec::new();
         for f in files {
             let p = f.path().to_path_buf();
             let ext = p.extension().unwrap_or_default().to_string_lossy().to_lowercase();
-            if ext == store::EXT {
-                self.guard(After::OpenPath(p));
-            } else if self.open {
-                self.import_image_path(&p, pos);
+            match ext.as_str() {
+                store::EXT => self.guard(After::OpenPath(p)),
+                "csv" | "tsv" => self.import_csv_path(&p),
+                _ => images.push(p),
             }
+        }
+        match images.as_slice() {
+            [] => {}
+            [one] if self.open => self.import_image_path(one, pos),
+            many if self.open => {
+                if let Some((shot, _)) = pos.and_then(|p| self.frame_at(p)) {
+                    self.activate(Some(shot));
+                }
+                self.import_images(many);
+            }
+            _ => {}
         }
     }
 }
@@ -729,7 +829,7 @@ impl eframe::App for StoryApp {
     }
 
     fn clear_color(&self, _v: &egui::Visuals) -> [f32; 4] {
-        theme::BACKGROUND.to_normalized_gamma_f32()
+        theme::background().to_normalized_gamma_f32()
     }
 
     fn persist_egui_memory(&self) -> bool {
@@ -740,11 +840,13 @@ impl eframe::App for StoryApp {
     fn logic(&mut self, ctx: &Context, _frame: &mut eframe::Frame) {
         self.answer_agents(ctx);
         self.autosave_tick(ctx);
+        self.updates_tick(ctx);
     }
 
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
         let t0 = Instant::now();
+        theme::sync(&ctx);
         #[cfg(target_os = "macos")]
         {
             for p in crate::mac::take_opened() {
@@ -786,7 +888,12 @@ impl eframe::App for StoryApp {
             if self.show_panels {
                 self.right_dock(ui);
             }
-            self.canvas(ui);
+            if self.grid {
+                self.grid_view(ui);
+            } else {
+                self.canvas(ui);
+            }
+            self.find_bar(&ctx);
         } else {
             self.home(ui);
         }

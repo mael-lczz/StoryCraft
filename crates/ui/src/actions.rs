@@ -12,7 +12,7 @@ impl StoryApp {
     pub fn run(&mut self, ctx: &egui::Context, cmd: Cmd) {
         let needs_project = !matches!(
             cmd,
-            Cmd::New | Cmd::Open | Cmd::OpenRecent(_) | Cmd::ClearRecent | Cmd::ToggleAutosave | Cmd::ToggleSnap | Cmd::Settings | Cmd::Quit | Cmd::Shortcuts | Cmd::Agents | Cmd::About
+            Cmd::New | Cmd::Open | Cmd::OpenRecent(_) | Cmd::ClearRecent | Cmd::ToggleAutosave | Cmd::ToggleSnap | Cmd::Settings | Cmd::Quit | Cmd::Shortcuts | Cmd::Agents | Cmd::About | Cmd::ImportCsv | Cmd::CheckUpdates | Cmd::Guide(_) | Cmd::ToggleGhost
         );
         if needs_project && !self.open {
             return;
@@ -41,12 +41,65 @@ impl StoryApp {
                 let _ = self.settings.save();
             }
             Cmd::ImportImage => {
-                let exts = ["png", "jpg", "jpeg", "webp", "gif", "bmp", "tif", "tiff"];
-                if let Some(p) = self.dialog().add_filter(tr("Image"), &exts).pick_file() {
+                if let Some(p) = self.dialog().add_filter(tr("Image"), &crate::transfer::IMAGE_EXTS).pick_file() {
                     self.remember_dir(&p);
                     self.import_image_path(&p, None);
                 }
             }
+            Cmd::ImportImages => {
+                if let Some(v) = self.dialog().add_filter(tr("Image"), &crate::transfer::IMAGE_EXTS).pick_files()
+                    && let Some(first) = v.first()
+                {
+                    self.remember_dir(first);
+                    self.import_images(&v);
+                }
+            }
+            Cmd::ImportCsv => {
+                if let Some(p) = self.dialog().add_filter("CSV", &["csv", "tsv", "txt"]).pick_file() {
+                    self.remember_dir(&p);
+                    self.import_csv_path(&p);
+                }
+            }
+            Cmd::ImportShots => {
+                if let Some(p) = self.dialog().add_filter(tr("Projet StoryCraft"), &[store::EXT]).pick_file() {
+                    self.remember_dir(&p);
+                    self.pick_shots_from(&p);
+                }
+            }
+            Cmd::Versions => self.versions_dialog(),
+            Cmd::SaveVersion => {
+                if self.path.is_none() || self.settings.versions == 0 {
+                    self.versions_dialog();
+                } else {
+                    self.finish_edits();
+                    let kept = self.keep_version(std::time::Duration::ZERO);
+                    self.toast(if kept { tr("Version gardée.") } else { tr("Cette version est déjà dans l'historique.") });
+                }
+            }
+            Cmd::Find => self.open_find(),
+            Cmd::CopyShots => {
+                self.copy_shots();
+            }
+            Cmd::PasteShots => self.paste_shots(),
+            Cmd::Status(s) => self.set_status(s),
+            Cmd::PageFormat(f) => {
+                if self.project.setup.page != f {
+                    self.mutate("", |p| p.setup.page = f);
+                    self.fit = true;
+                }
+            }
+            Cmd::Guide(g) => {
+                let on = g.of(&mut self.settings.guides);
+                *on = !*on;
+                let _ = self.settings.save();
+            }
+            Cmd::ToggleGhost => {
+                self.settings.ghost = !self.settings.ghost;
+                let _ = self.settings.save();
+            }
+            Cmd::ToggleGrid => self.toggle_grid(),
+            Cmd::Tool(t) => self.set_tool(t),
+            Cmd::CheckUpdates => self.check_updates(ctx, true),
             Cmd::Export => self.export_dialog(),
             Cmd::Settings => self.settings_dialog(crate::settings::Page::General),
             Cmd::Quit => self.guard(After::Quit),
@@ -58,7 +111,10 @@ impl StoryApp {
                 }
             }
             Cmd::Copy => {
-                self.copy();
+                // Sans objet sélectionné, ce sont les plans qui se copient.
+                if !self.copy() {
+                    self.copy_shots();
+                }
             }
             Cmd::Paste => self.paste(true),
             Cmd::PasteInPlace => self.paste(false),
@@ -66,6 +122,8 @@ impl StoryApp {
             Cmd::Delete => {
                 if self.tool == Tool::Direct && !self.anchors.is_empty() {
                     self.delete_anchors();
+                } else if self.grid && self.selection.is_empty() {
+                    self.delete_shots();
                 } else {
                     self.delete_selection();
                 }
@@ -184,7 +242,7 @@ impl StoryApp {
             }
             Cmd::TogglePanels => self.show_panels = !self.show_panels,
             Cmd::ToggleShots => self.show_shots = !self.show_shots,
-            Cmd::Shortcuts => self.dialogs.push(Dialog::Shortcuts),
+            Cmd::Shortcuts => self.settings_dialog(crate::settings::Page::Keys),
             Cmd::Agents => self.settings_dialog(crate::settings::Page::Agents),
             Cmd::About => self.dialogs.push(Dialog::About),
         }
@@ -395,22 +453,20 @@ impl StoryApp {
         if v.is_empty() {
             return false;
         }
+        let mut keys = Vec::new();
+        for n in &v {
+            n.walk(&mut |n| {
+                if let Kind::Image(i) = &n.kind {
+                    keys.push(i.asset.clone());
+                }
+            });
+        }
+        self.clipboard_assets = self.assets.subset(&keys);
+        self.mark_clip(&tn!(v.len(), "{n} objet", "{n} objets"));
         self.clipboard = v;
+        self.shot_clipboard = None;
         self.paste_count = 0;
         true
-    }
-
-    pub fn paste(&mut self, offset: bool) {
-        if self.clipboard.is_empty() {
-            return;
-        }
-        let mut nodes = self.clipboard.clone();
-        if offset {
-            self.paste_count += 1;
-            let d = Vec2::new(30.0, 30.0) * self.paste_count as f64;
-            nodes.iter_mut().for_each(|n| n.translate(d));
-        }
-        self.insert(nodes);
     }
 
     pub fn duplicate(&mut self) {
@@ -597,6 +653,50 @@ impl StoryApp {
         self.style.head_end = end.unwrap_or(self.style.head_end);
         self.edit_selection("", |n| paint::set_heads(n, start, end));
     }
+    /// Opacité commune à la sélection, sinon celle du premier objet.
+    pub fn shown_opacity(&self) -> Option<f64> {
+        self.selected_nodes().first().map(|n| n.opacity)
+    }
+    pub fn set_opacity(&mut self, v: f64) {
+        self.edit_selection("prop:opacity", |n| n.opacity = v.clamp(0.0, 1.0));
+    }
+
+    // --- Pipette et palette ----------------------------------------------------------------------
+
+    /// Une seule prise de couleur, depuis une palette : l'outil courant revient ensuite.
+    pub fn start_picking(&mut self, t: PickTarget) {
+        let back = self.picking.map_or(self.tool, |p| p.1);
+        self.set_tool(Tool::Eyedropper);
+        self.picking = Some((t, back));
+    }
+    pub fn end_picking(&mut self) {
+        if let Some((_, back)) = self.picking.take() {
+            self.set_tool(back);
+        }
+    }
+    /// Prend la couleur du dessin sous `at` (repère de la case).
+    pub fn pick_color(&mut self, shot: u64, at: Point, fill: bool) {
+        let Some(i) = self.project.shot_index(shot) else { return };
+        let Some(c) = export::color_at(&self.project, &self.assets, i, at) else { return };
+        let target = self.picking.map(|p| p.0).unwrap_or(if fill { PickTarget::Fill } else { PickTarget::Stroke });
+        // Un texte n'a qu'une couleur.
+        let text = self.shown_look().is_some_and(|l| !l.has_path);
+        match target {
+            PickTarget::Stroke if !text => self.set_stroke(Some(c)),
+            _ => self.set_fill(Some(c)),
+        }
+        self.toast(tf!("Couleur prise : {c}", c = c.hex()));
+        self.end_picking();
+    }
+    pub fn add_to_palette(&mut self, c: Rgba) {
+        if !self.project.palette.contains(&c) {
+            self.mutate("", |p| p.palette.push(c));
+        }
+    }
+    pub fn remove_from_palette(&mut self, c: Rgba) {
+        self.mutate("", |p| p.palette.retain(|x| *x != c));
+    }
+
     /// Échange fond et trait, objet par objet.
     pub fn swap_paint(&mut self) {
         std::mem::swap(&mut self.style.fill, &mut self.style.stroke);
@@ -636,11 +736,7 @@ impl StoryApp {
     }
 
     pub fn insert_image(&mut self, key: &str, name: &str) {
-        let Some(a) = self.assets.get(key) else { return };
-        let (w, h) = (a.w as f64, a.h as f64);
-        let mut body = ImageBody { asset: key.into(), w, h, m: Affine::IDENTITY, crop: Rect::new(0.0, 0.0, w, h) };
-        cover(&mut body, self.project.frame_rect());
-        let n = Node::new(if name.is_empty() { tr("Image") } else { name }, Kind::Image(body));
+        let Some(n) = crate::transfer::image_node(&self.assets, key, name, self.project.frame_rect()) else { return };
         self.insert(vec![n]);
         // Une image de fond passe sous les dessins déjà présents.
         let id = self.selection.clone();

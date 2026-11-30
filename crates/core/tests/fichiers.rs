@@ -125,7 +125,7 @@ fn fichiers_invalides_refuses_sans_panique() {
     let e = decode(&zip_with(&[("project.json", v.to_string().as_bytes())])).err().unwrap();
     assert!(e.contains("plus récente"), "{e}");
     // Une version future dont la structure a changé est reconnue aussi.
-    let e = decode(&zip_with(&[("project.json", br#"{"format": 3, "autre": true}"#)])).err().unwrap();
+    let e = decode(&zip_with(&[("project.json", br#"{"format": 4, "autre": true}"#)])).err().unwrap();
     assert!(e.contains("plus récente"), "{e}");
     // Image illisible dans l'archive.
     let json = serde_json::to_vec(&p).unwrap();
@@ -197,7 +197,7 @@ fn images_normalisees() {
         let color = image::load_from_memory(&x.bytes).unwrap().color();
         assert!(matches!(color, image::ColorType::Rgb8 | image::ColorType::Rgba8), "{color:?}");
         let scene = scene::Scene { w: 100.0, h: 100.0, ops: vec![scene::Op::Image { asset: k, m: Affine::IDENTITY }] };
-        pdf::write("t", &[scene], &a).unwrap();
+        pdf::write("t", Lang::FR, &[scene], &a).unwrap();
     }
     assert!(a.import(b"rien").is_err());
     assert!(a.import(&png()[..40]).is_err());
@@ -319,9 +319,12 @@ fn plans() {
 
 // --- Dossier de données --------------------------------------------------------------------------
 
-/// Un seul test touche à STORYCRAFT_HOME : les variables d'environnement sont communes au processus.
+/// STORYCRAFT_HOME est commun au processus : un seul test à la fois s'en sert.
+static HOME: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
 #[test]
 fn modeles_presets_reglages() {
+    let _home = HOME.lock().unwrap_or_else(|e| e.into_inner());
     let home = tmp("home");
     // SAFETY : aucun autre test de ce binaire ne lit ou n'écrit l'environnement.
     unsafe { std::env::set_var("STORYCRAFT_HOME", &home) };
@@ -424,4 +427,83 @@ fn modeles_et_suggestions() {
     let mine = Template { name: "x".into(), setup: Setup::new(Lang::FR), lang: Lang::FR, id: "user:x".into() };
     assert_eq!(s.setup(&mine, Lang::EN).fields.iter().find(|f| f.id == "focale").map(|f| f.options.len()), Some(6));
     assert_eq!(s.setup(&mine, Lang::EN).fields[0].label, "Action");
+}
+
+/// De vrais fichiers, écrits par la V0.1 et la V0.2.
+#[test]
+fn projets_des_versions_precedentes() {
+    let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/temoins");
+    for (v, lang, seqs) in [("0.1", Lang::FR, 0), ("0.2", Lang::EN, 1)] {
+        let (p, a) = load(&dir.join(format!("v{v}.storycraft"))).unwrap();
+        assert_eq!((p.format, p.lang, p.sequences.len()), (FORMAT_VERSION, lang, seqs), "{v}");
+        assert_eq!((p.title.as_str(), p.shots.len(), p.setup.page), (format!("Témoin V{v}").as_str(), 3, PageFormat::A4));
+        assert!(p.palette.is_empty() && p.cover == Cover::default());
+        assert_eq!((p.shots[0].duree.as_str(), p.shots[0].value("action")), ("2,5 s", "Elle entre."));
+        assert_eq!(p.shots[0].value("valeur"), if lang == Lang::FR { "Gros plan" } else { "Close-up" });
+        assert_eq!(p.shots[1].num.as_deref(), Some("12B"));
+        assert!(p.shots.iter().all(|s| s.status == Status::Todo));
+        assert!(!p.shots[0].items.is_empty() && p.shots[1].items.len() == 2);
+        for n in p.shots.iter().flat_map(|s| &s.items) {
+            n.walk(&mut |n| assert_eq!(n.opacity, 1.0));
+        }
+        assert!(p.used_assets().iter().all(|k| a.get(k).is_some()) && !p.used_assets().is_empty());
+        // Réécrit au nouveau format, le projet reste le même.
+        assert_eq!(decode(&encode(&p, &a).unwrap()).unwrap().0, p);
+        assert!(page::export_pdf(&p, &a).unwrap().starts_with(b"%PDF"));
+    }
+}
+
+/// Ce que le format 3 ajoute s'enregistre et se relit.
+#[test]
+fn format_3() {
+    let mut p = Project::default();
+    p.setup.page = PageFormat::Screen;
+    p.shots[0].status = Status::Approved;
+    p.palette = vec![Rgba::RED, Rgba::rgb(1, 2, 3)];
+    let mut a = Assets::default();
+    p.cover = Cover { subtitle: "Teaser".into(), credits: "Client".into(), logo: Some(a.import(&png()).unwrap()) };
+    let mut n = vec![Node::path("R", rect_path(Rect::new(0.0, 0.0, 100.0, 100.0)), Style::default())];
+    n[0].opacity = 0.4;
+    p.refresh_ids(&mut n);
+    p.shots[0].items = n;
+    let (q, b) = decode(&encode(&p, &a).unwrap()).unwrap();
+    assert_eq!(q, p);
+    assert!(b.get(p.cover.logo.as_ref().unwrap()).is_some(), "le logo suit le projet");
+    p.shots[0].items[0].opacity = f64::NAN;
+    assert!(decode(&encode(&p, &a).unwrap()).unwrap().0.shots[0].items.is_empty());
+    p.shots[0].items[0].opacity = 7.0;
+    assert_eq!(decode(&encode(&p, &a).unwrap()).unwrap().0.shots[0].items[0].opacity, 1.0);
+}
+
+#[test]
+fn historique_de_versions() {
+    let _home = HOME.lock().unwrap_or_else(|e| e.into_inner());
+    let home = tmp("versions");
+    unsafe { std::env::set_var("STORYCRAFT_HOME", &home) };
+    let path = home.join("film.storycraft");
+    let (mut p, a) = rich();
+    let none = std::time::Duration::ZERO;
+    assert!(keep_version(&path, &p, &a, none, 5).unwrap());
+    assert!(!keep_version(&path, &p, &a, none, 5).unwrap(), "rien n'a changé");
+    p.title = "Autre".into();
+    assert!(!keep_version(&path, &p, &a, VERSION_GAP_SAVE, 5).unwrap(), "trop tôt");
+    assert!(keep_version(&path, &p, &a, none, 5).unwrap());
+    let v = versions(&path);
+    assert_eq!(v.len(), 2);
+    let (q, b) = load_version(&v[0].file).unwrap();
+    assert_eq!(q, p);
+    assert!(p.used_assets().iter().all(|k| b.get(k).is_some()), "images comprises");
+    // Les images qui ne servent plus partent avec la dernière version qui les utilise.
+    p.shots.iter_mut().for_each(|s| s.items.clear());
+    for i in 0..8 {
+        p.title = format!("T{i}");
+        keep_version(&path, &p, &a, none, 5).unwrap();
+    }
+    let v = versions(&path);
+    assert_eq!(v.len(), 5);
+    assert_eq!(load_version(&v[0].file).unwrap().0.title, "T7");
+    assert!(versions(&home.join("autre.storycraft")).is_empty());
+    assert!(!keep_version(&path, &p, &a, none, 0).unwrap());
+    clear_versions(&path);
+    assert!(versions(&path).is_empty());
 }

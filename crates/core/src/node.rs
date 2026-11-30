@@ -20,6 +20,12 @@ fn is_true(b: &bool) -> bool {
 fn is_false(b: &bool) -> bool {
     !*b
 }
+fn one() -> f64 {
+    1.0
+}
+fn is_one(v: &f64) -> bool {
+    *v == 1.0
+}
 fn is_zero(v: &f64) -> bool {
     *v == 0.0
 }
@@ -153,6 +159,9 @@ pub struct Node {
     /// Rotation de la boîte, en radians.
     #[serde(default, skip_serializing_if = "is_zero")]
     pub rot: f64,
+    /// De 0 (invisible) à 1 ; un groupe est traité d'un bloc.
+    #[serde(default = "one", skip_serializing_if = "is_one")]
+    pub opacity: f64,
     /// Cadre de fin : garde toujours le ratio du projet.
     #[serde(default, skip_serializing_if = "is_false")]
     pub end_frame: bool,
@@ -202,7 +211,7 @@ impl Obb {
 
 impl Node {
     pub fn new(name: impl Into<String>, kind: Kind) -> Node {
-        Node { id: 0, name: name.into(), visible: true, locked: false, rot: 0.0, end_frame: false, roles: None, kind }
+        Node { id: 0, name: name.into(), visible: true, locked: false, rot: 0.0, opacity: 1.0, end_frame: false, roles: None, kind }
     }
     pub fn path(name: impl Into<String>, paths: Vec<SubPath>, style: Style) -> Node {
         Node::new(name, Kind::Path { paths, style })
@@ -367,12 +376,52 @@ impl Node {
 
     /// Ajoute le dessin du nœud à la scène. `m` va de la case vers la page.
     pub fn draw(&self, m: Affine, scene: &mut Scene, assets: &Assets) {
-        if !self.visible {
+        let alpha = self.opacity.clamp(0.0, 1.0);
+        if !self.visible || alpha <= 0.0 {
             return;
         }
+        // Un objet fait de plusieurs tracés s'estompe d'un bloc : sinon ils se verraient l'un sous l'autre.
+        if alpha < 1.0 && !self.single_paint() {
+            let Some(b) = self.bounds() else { return };
+            let start = scene.ops.len();
+            let mut reach = 0.0_f64;
+            self.walk(&mut |n| {
+                if let Kind::Path { style, .. } = &n.kind {
+                    reach = reach.max(style.width * 3.0);
+                }
+            });
+            let bounds = m.transform_rect_bbox(b.inflate(reach + 2.0, reach + 2.0));
+            scene.ops.push(Op::PushLayer { opacity: alpha, bounds });
+            self.draw_solid(m, scene, assets, 1.0);
+            if scene.ops.len() == start + 1 {
+                scene.ops.pop();
+            } else {
+                scene.ops.push(Op::PopLayer);
+            }
+            return;
+        }
+        self.draw_solid(m, scene, assets, alpha);
+    }
+
+    /// Un seul tracé de couleur : l'opacité se multiplie à celle de la couleur.
+    fn single_paint(&self) -> bool {
+        match &self.kind {
+            Kind::Path { style, .. } => {
+                let stroke = style.stroke.is_some() && style.width > 0.0;
+                !(stroke && (style.fill.is_some() || style.head_start || style.head_end))
+            }
+            Kind::Text(_) => true,
+            _ => false,
+        }
+    }
+
+    fn draw_solid(&self, m: Affine, scene: &mut Scene, assets: &Assets, alpha: f64) {
+        let fade = |c: Rgba| Rgba([c.0[0], c.0[1], c.0[2], (c.0[3] as f64 * alpha).round() as u8]);
         let k = m.determinant().abs().sqrt();
         match &self.kind {
             Kind::Path { style, .. } => {
+                let mut style = style.clone();
+                (style.fill, style.stroke) = (style.fill.map(fade), style.stroke.map(fade));
                 let (path, heads) = self.with_heads();
                 let stroke = style.stroke.filter(|_| style.width > 0.0).map(|color| Stroke {
                     color,
@@ -406,7 +455,7 @@ impl Node {
                         TextAlign::Right => w - lw,
                     };
                     let place = m * t.m * Affine::translate((x, i as f64 * lh + base));
-                    scene.ops.push(Op::Text { text: line.into(), font: t.font(), size: t.size, color: t.color, m: place });
+                    scene.ops.push(Op::Text { text: line.into(), font: t.font(), size: t.size, color: fade(t.color), m: place });
                 }
             }
             Kind::Image(i) => {

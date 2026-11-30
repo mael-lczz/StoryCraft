@@ -69,12 +69,48 @@ pub fn text_path(font: fonts::FontId, size: f64, text: &str) -> BezPath {
 
 /// Rend `scene` avec la transformation `view` (page → pixels).
 pub fn render(scene: &Scene, assets: &Assets, view: Affine, pix: &mut Pixmap) {
+    render_ops(&scene.ops, assets, view, pix);
+}
+
+/// Fin du calque ouvert juste avant `ops`.
+fn layer_end(ops: &[Op]) -> usize {
+    let mut depth = 1;
+    for (i, op) in ops.iter().enumerate() {
+        match op {
+            Op::PushLayer { .. } => depth += 1,
+            Op::PopLayer => depth -= 1,
+            _ => {}
+        }
+        if depth == 0 {
+            return i;
+        }
+    }
+    ops.len()
+}
+
+fn render_ops(ops: &[Op], assets: &Assets, view: Affine, pix: &mut Pixmap) {
     let (w, h) = (pix.width(), pix.height());
     let t = ts(view);
     let mut clips: Vec<Option<Mask>> = Vec::new();
-    for op in &scene.ops {
+    let mut i = 0;
+    while i < ops.len() {
+        let op = &ops[i];
+        i += 1;
         let mask = clips.last().and_then(|m| m.as_ref());
         match op {
+            Op::PushLayer { opacity, bounds } => {
+                let inner = &ops[i..i + layer_end(&ops[i..])];
+                i += inner.len() + 1;
+                let b = view.transform_rect_bbox(*bounds).expand().intersect(kurbo::Rect::new(0.0, 0.0, w as f64, h as f64));
+                if b.width() < 1.0 || b.height() < 1.0 {
+                    continue;
+                }
+                let Some(mut layer) = Pixmap::new(b.width() as u32, b.height() as u32) else { continue };
+                render_ops(inner, assets, Affine::translate((-b.x0, -b.y0)) * view, &mut layer);
+                let paint = PixmapPaint { opacity: *opacity as f32, ..Default::default() };
+                pix.draw_pixmap(b.x0 as i32, b.y0 as i32, layer.as_ref(), &paint, Transform::identity(), mask);
+            }
+            Op::PopLayer => {}
             Op::Path { path, fill, stroke } => {
                 let Some(p) = path_to_skia(path) else { continue };
                 if let Some(c) = fill {
@@ -142,4 +178,13 @@ pub fn render_page(scene: &Scene, assets: &Assets, scale: f64) -> Option<Pixmap>
     let mut pix = Pixmap::new((scene.w * scale).round().max(1.0) as u32, (scene.h * scale).round().max(1.0) as u32)?;
     render(scene, assets, Affine::scale(scale), &mut pix);
     Some(pix)
+}
+
+/// PNG d'une image RVBA.
+pub fn encode_rgba(w: u32, h: u32, px: &[u8]) -> Result<Vec<u8>, String> {
+    let bad = || crate::tr("image illisible").to_string();
+    let img = image::RgbaImage::from_raw(w, h, px.to_vec()).ok_or_else(bad)?;
+    let mut out = std::io::Cursor::new(Vec::new());
+    img.write_to(&mut out, image::ImageFormat::Png).map_err(|_| bad())?;
+    Ok(out.into_inner())
 }

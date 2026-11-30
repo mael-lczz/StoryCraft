@@ -17,10 +17,17 @@ const GAP: f64 = 6.0;
 /// Espace entre deux colonnes de champs.
 pub const COL_GAP: f64 = 9.0;
 
-pub fn page_size(o: Orientation) -> (f64, f64) {
+/// Dimensions d'une page, en points.
+pub fn page_size(f: PageFormat, o: Orientation) -> (f64, f64) {
+    let (w, h) = match f {
+        PageFormat::A4 => A4,
+        PageFormat::A3 => (A4.1, A4.0 * 2.0),
+        PageFormat::Letter => (612.0, 792.0),
+        PageFormat::Screen => (540.0, 960.0),
+    };
     match o {
-        Orientation::Portrait => A4,
-        Orientation::Landscape => (A4.1, A4.0),
+        Orientation::Portrait => (w, h),
+        Orientation::Landscape => (h, w),
     }
 }
 
@@ -256,7 +263,7 @@ fn legibility(f: f64, n: usize) -> f64 {
 }
 
 pub fn layout(setup: &Setup) -> Layout {
-    let (page_w, page_h) = page_size(setup.orientation);
+    let (page_w, page_h) = page_size(setup.page, setup.orientation);
     let n = setup.per_page.max(1) as usize;
     let ratio = setup.ratio.value();
     let fields = |p: Place| setup.fields.iter().filter(|f| f.visible && f.place == p).collect::<Vec<&FieldDef>>();

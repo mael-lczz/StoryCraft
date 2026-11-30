@@ -16,44 +16,47 @@ pub enum Tool {
     Ellipse,
     Polygon,
     Text,
+    Eyedropper,
     Hand,
     Zoom,
 }
 
 impl Tool {
-    /// Nom, icône, touche, conseil de la barre d'aide.
-    pub fn info(self) -> (&'static str, &'static str, &'static str, &'static str) {
+    /// Nom, icône, conseil de la barre d'aide.
+    pub fn info(self) -> (&'static str, &'static str, &'static str) {
         match self {
-            Tool::Select => (tr("Sélection"), "dc-selection", "V", tr("**Clic** pour sélectionner | **Glisser** pour déplacer | **Double-clic** pour entrer dans un groupe, un texte ou une image | **Alt+Glisser** pour dupliquer")),
-            Tool::Direct => (tr("Sélection directe"), "dc-direct", "A", tr("**Clic** sur un point pour le sélectionner | **Glisser** un point ou une poignée | **Double-clic** pour passer d'angle à courbe")),
-            Tool::Pen => (tr("Plume"), "pen-tool", "P", tr("**Clic** pour un angle | **Glisser** pour une courbe | **Clic** sur le premier point pour fermer | **Entrée** ou **Échap** pour terminer")),
-            Tool::Line => (tr("Ligne"), "dc-line", "\\", tr("**Glisser** pour tracer | **Maj** pour bloquer à 45°")),
-            Tool::Rect => (tr("Rectangle"), "dc-rect", "M", tr("**Glisser** pour tracer | **Maj** pour un carré | **Alt** depuis le centre")),
-            Tool::Ellipse => (tr("Ellipse"), "dc-ellipse", "L", tr("**Glisser** pour tracer | **Maj** pour un cercle | **Alt** depuis le centre")),
-            Tool::Polygon => (tr("Polygone"), "dc-polygon", "O", tr("**Glisser** pour tracer | **Maj** pour un polygone régulier | nombre de côtés dans Propriétés")),
-            Tool::Text => (tr("Texte"), "type", "T", tr("**Clic** pour écrire | **Échap** pour valider")),
-            Tool::Hand => (tr("Main"), "hand", "H", tr("**Glisser** pour déplacer la vue | **Espace** pour l'utiliser depuis un autre outil")),
-            Tool::Zoom => (tr("Zoom"), "zoom-in", "Z", tr("**Clic** pour agrandir | **Alt+Clic** pour réduire")),
+            Tool::Select => (tr("Sélection"), "dc-selection", tr("**Clic** pour sélectionner | **Glisser** pour déplacer | **Double-clic** pour entrer dans un groupe, un texte ou une image | **Alt+Glisser** pour dupliquer")),
+            Tool::Direct => (tr("Sélection directe"), "dc-direct", tr("**Clic** sur un point pour le sélectionner | **Glisser** un point ou une poignée | **Double-clic** pour passer d'angle à courbe")),
+            Tool::Pen => (tr("Plume"), "pen-tool", tr("**Clic** pour un angle | **Glisser** pour une courbe | **Clic** sur le premier point pour fermer | **Entrée** ou **Échap** pour terminer")),
+            Tool::Line => (tr("Ligne"), "dc-line", tr("**Glisser** pour tracer | **Maj** pour bloquer à 45°")),
+            Tool::Rect => (tr("Rectangle"), "dc-rect", tr("**Glisser** pour tracer | **Maj** pour un carré | **Alt** depuis le centre")),
+            Tool::Ellipse => (tr("Ellipse"), "dc-ellipse", tr("**Glisser** pour tracer | **Maj** pour un cercle | **Alt** depuis le centre")),
+            Tool::Polygon => (tr("Polygone"), "dc-polygon", tr("**Glisser** pour tracer | **Maj** pour un polygone régulier | nombre de côtés dans Propriétés")),
+            Tool::Text => (tr("Texte"), "type", tr("**Clic** pour écrire | **Échap** pour valider")),
+            Tool::Eyedropper => (tr("Pipette"), "sc-pipette", tr("**Clic** pour prendre une couleur de trait (ou de texte) | **Maj+Clic** pour une couleur de fond")),
+            Tool::Hand => (tr("Main"), "hand", tr("**Glisser** pour déplacer la vue | **Espace** pour l'utiliser depuis un autre outil")),
+            Tool::Zoom => (tr("Zoom"), "zoom-in", tr("**Clic** pour agrandir | **Alt+Clic** pour réduire")),
         }
     }
-    pub const ALL: [Tool; 10] = [
-        Tool::Select, Tool::Direct, Tool::Pen, Tool::Line, Tool::Rect, Tool::Ellipse, Tool::Polygon, Tool::Text, Tool::Hand, Tool::Zoom,
+    pub const ALL: [Tool; 11] = [
+        Tool::Select, Tool::Direct, Tool::Pen, Tool::Line, Tool::Rect, Tool::Ellipse, Tool::Polygon, Tool::Text, Tool::Eyedropper, Tool::Hand, Tool::Zoom,
     ];
-    pub fn from_key(k: egui::Key) -> Option<Tool> {
+    /// Touche d'origine.
+    pub fn key(self) -> egui::Key {
         use egui::Key::*;
-        Some(match k {
-            V => Tool::Select,
-            A => Tool::Direct,
-            P => Tool::Pen,
-            Backslash => Tool::Line,
-            M => Tool::Rect,
-            L => Tool::Ellipse,
-            O => Tool::Polygon,
-            T => Tool::Text,
-            H => Tool::Hand,
-            Z => Tool::Zoom,
-            _ => return None,
-        })
+        match self {
+            Tool::Select => V,
+            Tool::Direct => A,
+            Tool::Pen => P,
+            Tool::Line => Backslash,
+            Tool::Rect => M,
+            Tool::Ellipse => L,
+            Tool::Polygon => O,
+            Tool::Text => T,
+            Tool::Eyedropper => I,
+            Tool::Hand => H,
+            Tool::Zoom => Z,
+        }
     }
 }
 
@@ -174,15 +177,25 @@ pub enum After {
     New(Box<Project>),
     Open,
     OpenPath(std::path::PathBuf),
+    /// Version d'un historique, ouverte comme projet sans nom.
+    OpenVersion(std::path::PathBuf),
     Home,
     Quit,
 }
 
+/// Ce que la pipette change.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum PickTarget {
+    Fill,
+    Stroke,
+}
+
 pub enum Dialog {
+    Versions(Box<crate::versions::VersionList>),
+    ImportShots(Box<crate::transfer::ShotPicker>),
     Unsaved(After),
     Name { title: &'static str, text: String, what: NameWhat, focus: bool },
     Message { title: String, text: String },
-    Shortcuts,
     About,
     Agents(Vec<crate::agents::Row>),
     Settings(crate::settings::Page),
@@ -201,6 +214,7 @@ pub enum NameWhat {
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Format {
     Pdf,
+    Timeline(timeline::Kind),
     Image(ImageKind),
     Csv,
 }
@@ -216,6 +230,11 @@ pub struct ExportArgs {
     /// Largeur des images, en pixels.
     pub width: u32,
     pub sep: char,
+    /// PDF de présentation ; `None` : pages de travail.
+    pub present: Option<page::Presentation>,
+    pub rate: timeline::Rate,
+    /// Durée des plans qui n'en ont pas, en secondes.
+    pub fallback: f64,
 }
 
 #[derive(Clone, PartialEq)]
@@ -223,6 +242,10 @@ pub enum ConfirmWhat {
     DeleteFile(std::path::PathBuf),
     DeleteField(usize),
     OverwriteTemplate(String),
+    /// Timeline dont des fichiers existent déjà.
+    OverwriteTimeline(std::path::PathBuf, ExportArgs),
+    Versions,
+    Recoveries,
     /// Images à écrire dans un dossier qui en contient déjà de même nom.
     OverwriteImages(std::path::PathBuf, ExportArgs),
 }

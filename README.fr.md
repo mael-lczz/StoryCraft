@@ -1,27 +1,31 @@
 # StoryCraft
 
-**Des storyboards vectoriels sur A4, hors ligne et sans compte.**
+**Des storyboards vectoriels, prêts à imprimer ou à présenter, hors ligne et sans compte.**
 
 StoryCraft est une application native écrite en Rust (egui). Elle vise d'abord macOS ; le code est prévu pour compiler aussi sous Windows et Linux. L'interface est en français et en anglais, et d'autres langues peuvent s'ajouter.
 
 *[Read in English](README.md)*
 
-Version 0.2.0. Projet indépendant, dans les conventions de la suite ArtCraft, non affilié à ArtCraft.
+Version 0.3.0. Projet indépendant, dans les conventions de la suite ArtCraft, non affilié à ArtCraft.
 
 ---
 
 ## Ce que fait l'app
 
 ### Mise en page
-- Page A4, portrait ou paysage, 1, 2, 4, 6 ou 9 cases par page.
+- Page A4, A3, US Letter ou écran 16:9, portrait ou paysage, 1, 2, 4, 6 ou 9 cases par page.
 - Ratio d'image : 16:9, 9:16, 4:3, 1:1, 4:5, 2.39:1 ou personnalisé.
 - Titre du projet et pagination sur chaque page. Un triangle orange signale un texte qui ne tient pas en entier.
-- Modèles de mise en page enregistrables. La fenêtre « Nouveau projet » montre les modèles, un aperçu en direct et toutes les options.
+- Modèles par usage (publicité, clip, vertical réseaux sociaux, court métrage, interview) et modèles de mise en page enregistrables. La fenêtre « Nouveau projet » montre les modèles, un aperçu en direct et toutes les options.
 - Chaque projet a sa langue (pages et champs), séparée de celle de l'interface.
 
 ### Plans et champs
 - Numéro automatique (modifiable), durée par plan et durée totale.
 - Séquences : regrouper les plans, les numéroter 1A, 1B…, voir la durée de chacune.
+- Statut par plan (à faire, validé, tourné), avec une couleur.
+- Vue grille de tous les plans, pour les réordonner visuellement.
+- Rechercher et remplacer dans tous les champs, séquences et textes dessinés compris.
+- Copie de plans d'un projet à un autre, avec dessins, images, champs et séquences.
 - Sélection de plusieurs plans (Maj ou Cmd+clic) pour les déplacer, les dupliquer, les supprimer ou changer un champ dans tous.
 - Champs sous l'image : action, texte, voix off, musique, SFX, transition.
 - Champs techniques : valeur, hauteur, mouvement, focale, raccord, avec suggestions et saisie libre.
@@ -30,13 +34,21 @@ Version 0.2.0. Projet indépendant, dans les conventions de la suite ArtCraft, n
 ### Dessin et presets
 - Plume, ligne, rectangle, ellipse, polygone, texte, sélection et sélection directe.
 - Magnétisme aux bords et aux centres de la case et des autres objets, avec repères. Alignement et répartition des objets.
-- Import d'image avec recadrage dans la case.
+- Opacité par objet, pipette, palette de couleurs par projet.
+- Repères de composition (tiers, zones sûres, 9:16 compris) et calque fantôme du plan précédent : à l'écran seulement, jamais exportés.
+- Import d'image avec recadrage dans la case ; plusieurs images d'un coup, une par plan ; collage d'images, de textes et de fichiers.
 - 113 presets à glisser dans les cases : personnages, flèches, cadres et décor. Ils restent modifiables, et une sélection peut devenir un preset personnel.
 
 ### Fichiers
-- Projets `.storycraft`, sauvegarde automatique, récupération, projets récents avec vignettes.
+- Projets `.storycraft`, sauvegarde automatique au délai réglable, récupération, historique de versions, projets récents avec vignettes.
 - Export PDF vectoriel, fidèle à l'aperçu, de toutes les pages ou d'une partie.
-- Export des plans en PNG ou JPG, liste de plans en CSV.
+- PDF de présentation : couverture, logo, champs techniques masqués.
+- Timeline DaVinci Resolve (FCPXML ou EDL) : une image par plan à sa durée, séquences en marqueurs.
+- Export des plans en PNG ou JPG. Liste de plans en CSV, à exporter et à importer.
+
+### Paramètres
+- Thème sombre ou clair, dossiers par défaut, raccourcis clavier modifiables, langue de l'interface.
+- Vérification des mises à jour, désactivée par défaut. Voir [Confidentialité](#confidentialité).
 
 ### Agents IA
 - Serveur MCP intégré : un agent IA crée, dessine et exporte un storyboard dans l'app ouverte, en direct. Voir [Agents IA (MCP)](#agents-ia-mcp).
@@ -75,17 +87,20 @@ cargo test --workspace
 cargo run --release -p storycraft-core --example export_matrice -- sortie
 ```
 
-La seconde commande exporte une soixantaine de PDF (portrait, paysage, tous les ratios, 1 à 9 cases) et leur aperçu. `packaging/verif/pdfcheck.swift` les compare avec le moteur PDF de macOS.
+La seconde commande exporte environ 90 PDF (tous les formats de page, portrait, paysage, tous les ratios, 1 à 9 cases) et leur aperçu. `packaging/verif/pdfcheck.swift` les compare avec le moteur PDF de macOS.
 
 ## Prise en main
 
 - **Plans** : liste à gauche, à glisser pour réordonner. Clic sur un champ de la page pour écrire, Tab pour passer au suivant.
 - **Presets** : en bas à droite. Glisser dans une case, ou double-clic pour le plan actif. « Enregistrer comme preset » garde une sélection dans « Mes presets ».
-- **Outils** : sélection V, sélection directe A, plume P, ligne \, rectangle M, ellipse L, polygone O, texte T, main H, zoom Z. Double-clic pour entrer dans un groupe, un texte ou le recadrage d'une image.
+- **Outils** : sélection V, sélection directe A, plume P, ligne \, rectangle M, ellipse L, polygone O, texte T, pipette I, main H, zoom Z. Double-clic pour entrer dans un groupe, un texte ou le recadrage d'une image.
 - **Mise en page** : onglets Page et Champs.
 - **Séquences** : sélectionner des plans dans la liste, puis « Plan › Nouvelle séquence… ». Double-clic sur son nom pour la renommer, glisser pour déplacer tous ses plans.
 - **Magnétisme** : l'aimant en bas à droite. Cmd (Ctrl) pendant le geste le suspend.
-- **Paramètres** : ⌘, ou la roue dentée : langues, valeurs par défaut, agents IA.
+- **Repères et calque fantôme** : l'icône de grille en bas à droite, à côté de la vue grille.
+- **Copier des plans** : ⌘K, puis ⇧⌘K dans ce projet ou un autre. « Fichier › Importer » reprend aussi des plans d'un autre projet, un découpage CSV ou plusieurs images.
+- **Rechercher et remplacer** : ⌘F.
+- **Paramètres** : ⌘, ou la roue dentée : thème, langues, enregistrement, raccourcis, valeurs par défaut, agents IA.
 - **Images** : icône de la barre d'outils, ou glisser un fichier depuis le Finder sur une case.
 
 ## Agents IA (MCP)
@@ -116,9 +131,10 @@ Pour un autre agent, « Copier la configuration » dans cette page donne le text
 | Domaine | Outils |
 |---|---|
 | Projet | `get_project`, `new_project`, `open_project`, `save_project` |
-| Export | `export_pdf`, `export_images`, `export_csv` |
+| Export | `export_pdf`, `export_images`, `export_csv`, `export_timeline` |
+| Import | `import_csv`, `import_images`, `import_shots` |
 | Mise en page et champs | `list_templates`, `set_layout`, `set_fields` |
-| Plans | `get_shot`, `add_shots`, `update_shots`, `move_shot`, `duplicate_shot`, `delete_shots`, `set_sequences` |
+| Plans | `get_shot`, `add_shots`, `update_shots`, `move_shot`, `duplicate_shot`, `delete_shots`, `set_sequences`, `find_replace` |
 | Dessin | `list_presets`, `draw`, `update_items`, `delete_items` |
 | Contrôle | `render` (PNG d'un plan ou d'une page), `undo` |
 
@@ -127,7 +143,7 @@ Pour un autre agent, « Copier la configuration » dans cette page donne le text
 - Rien n'est écrit dans les réglages d'un agent sans votre accord (la fenêtre ou la commande ci-dessous), sauf pour mettre à jour l'entrée de StoryCraft si vous déplacez l'app. Le reste du fichier est conservé.
 - Chaque modification de l'agent dans le projet ouvert s'annule avec ⌘Z.
 - Par défaut, les outils refusent de remplacer un fichier existant ou un projet modifié et jamais enregistré.
-- Le canal entre l'agent et l'app est local (`127.0.0.1`) et protégé par un jeton. StoryCraft n'envoie rien sur le réseau, mais un agent connecté lit le projet ouvert et peut le transmettre à son service d'IA.
+- Le canal entre l'agent et l'app est local (`127.0.0.1`) et protégé par un jeton. StoryCraft n'envoie rien de vos projets sur le réseau, mais un agent connecté lit le projet ouvert et peut le transmettre à son service d'IA.
 
 ### En ligne de commande
 
@@ -148,11 +164,17 @@ Pour un autre agent, « Copier la configuration » dans cette page donne le text
 | Quoi | Où |
 |---|---|
 | Projet `.storycraft` | zip : `project.json` + `images/` |
-| Réglages, modèles, presets personnels, récupération | `~/Library/Application Support/StoryCraft` (macOS), `%APPDATA%\StoryCraft` (Windows), `~/.local/share/StoryCraft` (Linux) |
+| Réglages, modèles, presets personnels, récupération, historique de versions | `~/Library/Application Support/StoryCraft` (macOS), `%APPDATA%\StoryCraft` (Windows), `~/.local/share/StoryCraft` (Linux) |
 
-La sauvegarde automatique écrit dans le fichier du projet quatre secondes après la dernière modification (menu Fichier ou paramètres pour la désactiver). Un projet jamais enregistré est copié dans `recuperation` et proposé au lancement suivant.
+La sauvegarde automatique écrit dans le fichier du projet quatre secondes après la dernière modification (délai et désactivation dans les paramètres). Un projet jamais enregistré est copié dans `recuperation` et proposé au lancement suivant.
 
-Un projet ouvert dans la version 0.2 s'enregistre dans un nouveau format que la version 0.1 ne sait pas lire.
+Une version du projet est gardée à l'enregistrement, puis toutes les dix minutes de travail (« Fichier › Historique des versions… »). L'historique reste sur l'ordinateur, hors du fichier du projet, et dépend de l'emplacement de ce fichier.
+
+Un projet ouvert dans la version 0.3 s'enregistre dans un nouveau format que les versions précédentes ne savent pas lire. Les projets des versions 0.1 et 0.2 s'ouvrent tels quels.
+
+## Confidentialité
+
+StoryCraft fonctionne hors ligne. Son seul accès au réseau est la vérification des mises à jour, désactivée par défaut : si vous l'activez (une fois par jour) ou cliquez sur « Vérifier maintenant », l'app demande à GitHub le numéro de la dernière version, avec le `curl` du système. La requête ne contient rien sur vous ni sur vos projets ; comme pour toute requête, GitHub voit votre adresse IP.
 
 ## Code
 

@@ -157,20 +157,21 @@ func compare(_ a: Pixels, _ b: Pixels) -> (mean: Double, block: Double, at: (Int
 
 print("fichier : \(files[0])")
 print("pages : \(doc.numberOfPages)   titre : \(kit.documentAttributes?[PDFDocumentAttribute.titleAttribute] ?? "—")")
-let a4: (CGFloat, CGFloat) = (595.276, 841.89)
 var allText = ""
 for i in 1...doc.numberOfPages {
     let page = doc.page(at: i)!
     let b = page.getBoxRect(.mediaBox)
-    let isA4 = abs(min(b.width, b.height) - a4.0) < 0.05 && abs(max(b.width, b.height) - a4.1) < 0.05
-    if !isA4 { failures.append("page \(i) : format \(b.width) × \(b.height)") }
+    let known: [(String, Double, Double)] = [("A4", 595.276, 841.89), ("A3", 841.89, 1190.552), ("Letter", 612, 792), ("écran", 540, 960)]
+    let format = known.first { abs(min(b.width, b.height) - $0.1) < 0.05 && abs(max(b.width, b.height) - $0.2) < 0.05 }?.0
+    if format == nil { failures.append("page \(i) : format \(b.width) × \(b.height)") }
     let f = fonts(of: page), ops = operators(of: page)
     for x in f where !x.embedded || !x.unicode { failures.append("page \(i) : police \(x.name) incorporée=\(x.embedded) ToUnicode=\(x.unicode)") }
     if f.isEmpty || ops.text == 0 { failures.append("page \(i) : aucun texte réel") }
-    if ops.path < 10 { failures.append("page \(i) : page aplatie ?") }
+    // Une couverture n'a que deux tracés, mais du texte.
+    if ops.path < 10 && ops.text < 3 { failures.append("page \(i) : page aplatie ?") }
     let text = kit.page(at: i - 1)?.string ?? ""
     allText += text + "\n"
-    print("page \(i) : \(String(format: "%.2f × %.2f", b.width, b.height)) A4=\(isA4)  tracés=\(ops.path) textes=\(ops.text) images=\(ops.image) découpes=\(ops.clip)  polices : "
+    print("page \(i) : \(String(format: "%.2f × %.2f", b.width, b.height)) \(format ?? "?")  tracés=\(ops.path) textes=\(ops.text) images=\(ops.image) découpes=\(ops.clip)  polices : "
         + f.map { "\($0.name)\($0.embedded ? " (incorporée)" : " (ABSENTE)")" }.sorted().joined(separator: ", "))
     let c = render(page, 2)
     let out = i == 1 ? files[1] : files[1].replacingOccurrences(of: ".png", with: "-\(i).png")

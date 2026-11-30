@@ -1,14 +1,15 @@
 //! Projet, plans, champs et modèles de mise en page.
 
 use crate::FRAME_W;
+use crate::color::Rgba;
 use crate::i18n::{self, Lang};
 use crate::node::*;
 use kurbo::{Rect, Vec2};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
-/// 1 : V0.1. 2 : langue du projet et séquences.
-pub const FORMAT_VERSION: u32 = 2;
+/// 1 : V0.1. 2 : langue du projet et séquences. 3 : format de page, statuts, palette, opacité, couverture.
+pub const FORMAT_VERSION: u32 = 3;
 
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Ratio {
@@ -48,6 +49,78 @@ pub enum Orientation {
     Landscape,
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PageFormat {
+    #[default]
+    A4,
+    A3,
+    Letter,
+    /// 16:9, à lire à l'écran.
+    Screen,
+}
+
+impl PageFormat {
+    pub const ALL: [PageFormat; 4] = [PageFormat::A4, PageFormat::A3, PageFormat::Letter, PageFormat::Screen];
+    pub fn label(self) -> &'static str {
+        match self {
+            PageFormat::A4 => "A4",
+            PageFormat::A3 => "A3",
+            PageFormat::Letter => "US Letter",
+            PageFormat::Screen => i18n::tr("Écran 16:9"),
+        }
+    }
+}
+
+/// Avancement d'un plan.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Status {
+    #[default]
+    Todo,
+    Approved,
+    Done,
+}
+
+impl Status {
+    pub const ALL: [Status; 3] = [Status::Todo, Status::Approved, Status::Done];
+    pub fn label(self, lang: Lang) -> &'static str {
+        // Les clés sont statiques : sans traduction, la clé elle-même s'affiche.
+        match self {
+            Status::Todo => lang.tr("À faire"),
+            Status::Approved => lang.tr("Validé"),
+            Status::Done => lang.tr("Tourné"),
+        }
+    }
+    pub fn color(self) -> Rgba {
+        match self {
+            Status::Todo => Rgba::rgb(0x8a, 0x93, 0xa3),
+            Status::Approved => Rgba::rgb(0x2f, 0x80, 0xed),
+            Status::Done => Rgba::rgb(0x1f, 0xa8, 0x5b),
+        }
+    }
+    fn is_todo(&self) -> bool {
+        *self == Status::Todo
+    }
+}
+
+/// Couverture du PDF de présentation.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Cover {
+    pub subtitle: String,
+    /// Client, équipe, date… une ligne par information.
+    pub credits: String,
+    /// Image du logo (clé d'`Assets`).
+    pub logo: Option<String>,
+}
+
+impl Cover {
+    fn is_default(&self) -> bool {
+        *self == Cover::default()
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Place {
@@ -80,6 +153,8 @@ pub struct FieldDef {
 /// Tout ce qu'un modèle de mise en page enregistre.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Setup {
+    #[serde(default)]
+    pub page: PageFormat,
     pub orientation: Orientation,
     pub ratio: Ratio,
     pub per_page: u8,
@@ -104,6 +179,7 @@ impl Default for Setup {
     fn default() -> Self {
         use Place::*;
         Setup {
+            page: PageFormat::A4,
             orientation: Orientation::Portrait,
             ratio: Ratio::PRESETS[0],
             per_page: 2,
@@ -142,10 +218,24 @@ impl Default for Setup {
     }
 }
 
+/// Champs propres aux modèles par usage (clés françaises).
+pub fn extra_fields() -> Vec<FieldDef> {
+    use Place::*;
+    vec![
+        field("accroche", "Accroche", Below, 1, &[]),
+        field("appel", "Appel à l'action", Below, 1, &[]),
+        field("dialogue", "Dialogue", Below, 2, &[]),
+        field("paroles", "Paroles", Below, 1, &[]),
+        field("question", "Question", Below, 2, &[]),
+        field("reponse", "Réponse", Below, 2, &[]),
+        field("lieu", "Lieu", Technical, 1, &["Intérieur jour", "Intérieur nuit", "Extérieur jour", "Extérieur nuit", "Studio"]),
+    ]
+}
+
 /// Les champs d'origine (clés françaises).
 fn builtin_fields() -> &'static [FieldDef] {
     static F: std::sync::OnceLock<Vec<FieldDef>> = std::sync::OnceLock::new();
-    F.get_or_init(|| Setup::default().fields)
+    F.get_or_init(|| Setup::default().fields.into_iter().chain(extra_fields()).collect())
 }
 
 impl Setup {
@@ -192,6 +282,8 @@ pub struct Shot {
     /// Séquence du plan. Les plans d'une séquence se suivent toujours (`fix_sequences`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub seq: Option<u64>,
+    #[serde(default, skip_serializing_if = "Status::is_todo")]
+    pub status: Status,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -236,6 +328,11 @@ pub struct Project {
     /// Numérote par séquence : 1A, 1B, 2A…
     #[serde(default = "yes")]
     pub seq_numbers: bool,
+    /// Couleurs du projet, proposées à côté des couleurs de base.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub palette: Vec<Rgba>,
+    #[serde(default, skip_serializing_if = "Cover::is_default")]
+    pub cover: Cover,
 }
 
 fn yes() -> bool {
@@ -255,8 +352,18 @@ impl Project {
     }
     /// Projet de `shots` plans vides ; `lang` est la langue des champs de `setup`.
     pub fn create(setup: Setup, lang: Lang, shots: usize) -> Self {
-        let mut p =
-            Project { format: FORMAT_VERSION, title: String::new(), setup, shots: Vec::new(), next_id: 1, lang, sequences: Vec::new(), seq_numbers: true };
+        let mut p = Project {
+            format: FORMAT_VERSION,
+            title: String::new(),
+            setup,
+            shots: Vec::new(),
+            next_id: 1,
+            lang,
+            sequences: Vec::new(),
+            seq_numbers: true,
+            palette: Vec::new(),
+            cover: Cover::default(),
+        };
         for i in 0..shots {
             p.add_shot(i);
         }
@@ -283,7 +390,7 @@ impl Project {
     pub fn duplicate_shot(&mut self, i: usize) -> Option<u64> {
         let mut s = self.shots.get(i)?.clone();
         s.id = self.id();
-        s.num = None;
+        (s.num, s.status) = (None, Status::Todo);
         self.refresh_ids(&mut s.items);
         let id = s.id;
         self.shots.insert(i + 1, s);
@@ -500,7 +607,7 @@ impl Project {
 
     /// Clés des images utilisées.
     pub fn used_assets(&self) -> Vec<String> {
-        let mut v = Vec::new();
+        let mut v: Vec<String> = self.cover.logo.iter().cloned().collect();
         for n in self.shots.iter().flat_map(|s| &s.items) {
             n.walk(&mut |n| {
                 if let Kind::Image(i) = &n.kind {

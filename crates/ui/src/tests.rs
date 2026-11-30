@@ -40,6 +40,14 @@ fn harness() -> H {
     h.state_mut().recoveries.clear();
     // Les gestes de ces tests visent des positions exactes.
     h.state_mut().settings.snap = false;
+    // Les tests partagent un fichier de réglages : ceux d'un autre test ne comptent pas.
+    let d = store::Settings::default();
+    let st = &mut h.state_mut().settings;
+    (st.shortcuts, st.guides, st.ghost, st.theme, st.check_updates) = (d.shortcuts, d.guides, d.ghost, d.theme, d.check_updates);
+    (st.autosave_delay, st.recovery, st.versions) = (d.autosave_delay, d.recovery, d.versions);
+    crate::commands::set_custom(&Default::default());
+    let ctx = h.ctx.clone();
+    crate::theme::choose(&ctx, d.theme);
     h.run_steps(3);
     h
 }
@@ -782,7 +790,7 @@ fn enregistrer_rouvrir_autosave_recuperation() {
 fn export_et_json_refuse() {
     let mut h = project();
     let pdf = home().join("out.pdf");
-    assert!(h.state_mut().export_pdf_to(&pdf, ""));
+    assert!(h.state_mut().export_pdf_to(&pdf, "", None));
     assert!(std::fs::read(&pdf).unwrap().starts_with(b"%PDF"));
     // L'import JSON n'existe plus : un tel fichier ne remplace pas le projet ouvert.
     let f = home().join("proto.json");
@@ -1021,7 +1029,7 @@ fn numbers(h: &H) -> String {
 fn nouveau_projet_regle() {
     let mut h = harness();
     run(&mut h, Cmd::New);
-    let t = h.get_by_label("Modèle 6 cases 16:9, page\u{a0}paysage").rect().center();
+    let t = h.get_by_label("Modèle Clip musical").rect().center();
     click(&mut h, t);
     let p = h.get_by_label("4 cases").rect().center();
     click(&mut h, p);
@@ -1298,7 +1306,7 @@ fn exports() {
     }
     key(&mut h, Key::Escape);
     let d = home().join("images");
-    let args = ExportArgs { format: Format::Image(export::ImageKind::Png), pages: String::new(), selected: false, width: 320, sep: ';' };
+    let args = ExportArgs { format: Format::Image(export::ImageKind::Png), pages: String::new(), selected: false, width: 320, present: None, rate: timeline::Rate::DEFAULT, fallback: 3.0, sep: ';' };
     assert!(h.state_mut().export_images_to(&d, &args));
     let mut names: Vec<String> = std::fs::read_dir(&d).unwrap().flatten().map(|e| e.file_name().to_string_lossy().into_owned()).collect();
     names.sort();
@@ -1312,7 +1320,7 @@ fn exports() {
     assert!(h.state_mut().export_csv_to(&csv, ';'));
     assert_eq!(std::fs::read_to_string(&csv).unwrap().lines().count(), 6);
     let pdf = home().join("deux.pdf");
-    assert!(h.state_mut().export_pdf_to(&pdf, "2-3"));
+    assert!(h.state_mut().export_pdf_to(&pdf, "2-3", None));
     assert!(std::fs::read(&pdf).unwrap().starts_with(b"%PDF"));
 }
 
@@ -1341,4 +1349,614 @@ fn accueil_vignettes() {
     let p = h.get_by_label("Vignette").rect().center();
     click(&mut h, p);
     assert!(h.state().open && h.state().path.as_ref() == Some(&f));
+}
+
+// --- V0.3 ----------------------------------------------------------------------------------------
+
+fn click_label(h: &mut H, l: &str) {
+    let p = h.get_by_label(l).rect().center();
+    click(h, p);
+}
+
+/// Un projet rempli, pour les captures.
+fn filled() -> H {
+    let mut h = project();
+    let names = ["femme debout face", "homme marche profil", "maison", "voiture"];
+    let mut ids = Vec::new();
+    for (i, n) in names.iter().enumerate() {
+        if i >= h.state().project.shots.len() {
+            run(&mut h, Cmd::AddShot);
+        }
+        let id = h.state().project.shots[i].id;
+        let k = presets::search(n, None)[0];
+        h.state_mut().drop_preset(&PresetRef::Builtin(k), id, kurbo::Point::new(500.0 + 200.0 * i as f64, 450.0));
+        h.state_mut().mutate("", |p| {
+            p.shots[i].duree = format!("{}", i + 2);
+            p.shots[i].set_value("action", format!("Action {n} de Paul"));
+        });
+        ids.push(id);
+    }
+    h.state_mut().mutate("", |p| p.title = "La nuit".into());
+    h.state_mut().mutate("", |p| p.make_sequence(&ids[0..2], "Cuisine"));
+    h.state_mut().mutate("", |p| (p.shots[0].status, p.shots[1].status) = (Status::Approved, Status::Done));
+    h.run_steps(3);
+    h
+}
+
+#[test]
+fn theme_clair() {
+    let mut h = filled();
+    let dark = crate::theme::panel();
+    run(&mut h, Cmd::Settings);
+    click_label(&mut h, "Clair");
+    assert_eq!(h.state().settings.theme, store::Theme::Light);
+    assert!(crate::theme::is_light() && crate::theme::panel() != dark);
+    shot(&mut h, "80-clair-parametres");
+    key(&mut h, Key::Escape);
+    let id = h.state().project.shots[0].items[0].id;
+    let s = h.state().project.shots[0].id;
+    h.state_mut().activate(Some(s));
+    h.state_mut().selection = vec![id];
+    h.run_steps(3);
+    shot(&mut h, "81-clair-projet");
+    run(&mut h, Cmd::New);
+    shot(&mut h, "82-clair-nouveau");
+    key(&mut h, Key::Escape);
+    h.state_mut().dirty = false;
+    run(&mut h, Cmd::Close);
+    shot(&mut h, "83-clair-accueil");
+    // Le texte se lit sur chaque fond, dans les deux thèmes.
+    let lum = |c: egui::Color32| {
+        let l = egui::Rgba::from(c);
+        0.2126 * l.r() + 0.7152 * l.g() + 0.0722 * l.b()
+    };
+    let ratio = |a, b| {
+        let (x, y): (f32, f32) = (lum(a), lum(b));
+        (x.max(y) + 0.05) / (x.min(y) + 0.05)
+    };
+    let ctx = h.ctx.clone();
+    for t in [store::Theme::Dark, store::Theme::Light] {
+        use crate::theme as th;
+        th::choose(&ctx, t);
+        for bg in [th::panel(), th::background(), th::canvas(), th::sunken(), th::control(), th::hover(), th::selected()] {
+            assert!(ratio(th::text(), bg) > 7.0, "{t:?} texte {bg:?} {}", ratio(th::text(), bg));
+            assert!(ratio(th::faint(), bg) > 3.4, "{t:?} discret {bg:?} {}", ratio(th::faint(), bg));
+        }
+        assert!(ratio(th::on_accent(), th::accent()) > 4.5, "{t:?}");
+        assert!(ratio(th::accent(), th::panel()) > 4.0, "{t:?}");
+    }
+}
+
+#[test]
+fn raccourcis_modifiables() {
+    use crate::commands as c;
+    let mut h = project();
+    h.state_mut().settings.shortcuts.clear();
+    run(&mut h, Cmd::Shortcuts);
+    shot(&mut h, "84-raccourcis");
+    // Chaque raccourci d'origine est unique, relisible, et aucun n'est réservé.
+    let all: Vec<Cmd> = c::bindable();
+    for (i, a) in all.iter().enumerate() {
+        let Some(s) = c::default_shortcut(a) else { continue };
+        assert_eq!(c::read_shortcut(&c::write_shortcut(&s)), Some(s), "{a:?}");
+        assert!(!c::reserved(&s), "{a:?}");
+        for b in &all[i + 1..] {
+            assert!(a == b || c::default_shortcut(b) != Some(s), "{a:?} {b:?}");
+        }
+    }
+    for (i, a) in all.iter().enumerate() {
+        assert!(all[i + 1..].iter().all(|b| b != a), "{a:?} en double");
+    }
+    // La plume passe de P à ⇧⌘J, puis le rectangle prend P.
+    h.state_mut().recording = Some(Cmd::Tool(Tool::Pen));
+    let m = Modifiers { shift: true, ..Modifiers::COMMAND };
+    h.key_press_modifiers(m, Key::J);
+    h.run_steps(2);
+    assert_eq!(h.state().settings.shortcuts.get("Tool(Pen)").map(String::as_str), Some("Cmd+Shift+J"));
+    h.state_mut().recording = Some(Cmd::Tool(Tool::Rect));
+    h.key_press(Key::P);
+    h.run_steps(2);
+    // ⌘S donné au zoom : Enregistrer le perd.
+    h.state_mut().recording = Some(Cmd::ZoomFit);
+    h.key_press_modifiers(Modifiers::COMMAND, Key::S);
+    h.run_steps(2);
+    assert_eq!(c::shortcut(&Cmd::Save), None);
+    // Réservé : refusé, l'attente continue.
+    h.state_mut().recording = Some(Cmd::ZoomIn);
+    h.key_press(Key::Enter);
+    h.run_steps(2);
+    assert!(h.state().recording.is_some() && matches!(h.state().dialogs.last(), Some(Dialog::Settings(_))));
+    h.key_press(Key::Escape);
+    h.run_steps(2);
+    assert!(h.state().recording.is_none() && !h.state().dialogs.is_empty(), "Échap annule l'attente, pas la fenêtre");
+    h.state_mut().recording = Some(Cmd::ToggleSnap);
+    h.key_press(Key::Backspace);
+    h.run_steps(2);
+    assert_eq!(c::shortcut(&Cmd::ToggleSnap), None);
+    shot(&mut h, "85-raccourcis-modifies");
+    key(&mut h, Key::Escape);
+    key(&mut h, Key::P);
+    assert_eq!(h.state().tool, Tool::Rect);
+    key(&mut h, Key::M);
+    assert_eq!(h.state().tool, Tool::Rect, "M ne fait plus rien");
+    h.key_press_modifiers(m, Key::J);
+    h.run_steps(2);
+    assert_eq!(h.state().tool, Tool::Pen);
+    // Gardés d'une session à l'autre.
+    let kept: store::Settings = serde_json::from_str(&serde_json::to_string(&h.state().settings).unwrap()).unwrap();
+    let kept = kept.shortcuts;
+    assert_eq!(kept.get("Tool(Rect)").map(String::as_str), Some("P"));
+    run(&mut h, Cmd::Shortcuts);
+    click_label(&mut h, "Tout rétablir");
+    assert!(h.state().settings.shortcuts.is_empty());
+    assert_eq!(c::shortcut(&Cmd::Save), c::default_shortcut(&Cmd::Save));
+}
+
+#[test]
+fn enregistrement_regle() {
+    let mut h = filled();
+    h.state_mut().recoveries.clear();
+    run(&mut h, Cmd::Settings);
+    click_label(&mut h, "Enregistrement");
+    shot(&mut h, "86-parametres-enregistrement");
+    h.state_mut().settings.autosave_delay = 30;
+    key(&mut h, Key::Escape);
+    // Trente secondes : rien ne s'écrit au bout de cinq.
+    let f = home().join("delai.storycraft");
+    assert!(h.state_mut().save_to(&f));
+    h.state_mut().mutate("", |p| p.title = "Après".into());
+    h.state_mut().last_change = std::time::Instant::now() - std::time::Duration::from_secs(5);
+    h.run_steps(3);
+    assert!(h.state().dirty);
+    h.state_mut().last_change = std::time::Instant::now() - std::time::Duration::from_secs(31);
+    h.run_steps(3);
+    assert!(!h.state().dirty);
+    assert_eq!(store::load(&f).unwrap().0.title, "Après");
+    // Sans récupération, un projet jamais enregistré ne laisse rien.
+    let n = store::recoveries().len();
+    h.state_mut().settings.recovery = false;
+    h.state_mut().new_project(Setup::default());
+    h.state_mut().mutate("", |p| p.title = "Brouillon".into());
+    h.state_mut().autosave();
+    assert!(store::recoveries().len() <= n);
+    h.state_mut().settings.recovery = true;
+    h.state_mut().mutate("", |p| p.title = "Brouillon 2".into());
+    h.state_mut().autosave();
+    assert!(store::recoveries().iter().any(|r| store::load(r).is_ok_and(|p| p.0.title == "Brouillon 2")));
+    // Les réglages de la V0.2 se relisent.
+    let old: store::Settings = serde_json::from_str(r#"{"recent": [], "autosave": false, "snap": true}"#).unwrap();
+    assert_eq!((old.autosave, old.autosave_delay, old.recovery, old.check_updates, old.theme), (false, 4, true, false, store::Theme::Dark));
+}
+
+#[test]
+fn formats_et_modeles_par_usage() {
+    let mut h = harness();
+    run(&mut h, Cmd::New);
+    click_label(&mut h, "Modèle Interview");
+    click_label(&mut h, "US Letter");
+    shot(&mut h, "87-nouveau-interview");
+    key(&mut h, Key::Enter);
+    let p = &h.state().project;
+    assert_eq!(p.setup.page, PageFormat::Letter);
+    assert!(p.setup.fields.iter().any(|f| f.id == "question" && f.visible));
+    for (f, name) in [(PageFormat::A3, "88-a3"), (PageFormat::Screen, "89-ecran")] {
+        run(&mut h, Cmd::PageFormat(f));
+        run(&mut h, Cmd::Orientation(Orientation::Landscape));
+        h.run_steps(3);
+        pages_a_jour(&h, name);
+        h.state_mut().tab = Tab::Page;
+        h.run_steps(2);
+        shot(&mut h, name);
+    }
+    run(&mut h, Cmd::Undo);
+    // Un modèle enregistré garde le format.
+    run(&mut h, Cmd::PageFormat(PageFormat::A3));
+    h.state_mut().save_template("Grand".into());
+    let t = h.state().templates.iter().find(|t| t.name == "Grand").unwrap().clone();
+    assert_eq!(t.setup.page, PageFormat::A3);
+    assert!(h.state().templates.iter().filter(|t| t.by_use()).count() == 5);
+}
+
+#[test]
+fn rechercher_remplacer() {
+    let mut h = filled();
+    let m = Modifiers::COMMAND;
+    h.key_press_modifiers(m, Key::F);
+    h.run_steps(3);
+    assert!(h.state().find.is_some());
+    type_text(&mut h, "paul");
+    h.run_steps(3);
+    shot(&mut h, "90-rechercher");
+    // Frappé dans la recherche, « p » ne change pas d'outil.
+    assert_eq!(h.state().tool, Tool::Select);
+    assert_eq!(h.state().find.as_ref().unwrap().query.text, "paul");
+    key(&mut h, Key::Enter);
+    let second = h.state().project.shots[1].id;
+    assert_eq!(h.state().active, Some(second));
+    h.state_mut().find.as_mut().unwrap().with = "Léa".into();
+    h.run_steps(2);
+    click_label(&mut h, "Remplacer");
+    let values: Vec<String> = h.state().project.shots.iter().map(|s| s.value("action").to_string()).collect();
+    assert_eq!(values.iter().filter(|v| v.contains("Léa")).count(), 1, "{values:?}");
+    click_label(&mut h, "Tout remplacer");
+    assert!(h.state().project.shots.iter().all(|s| s.value("action").ends_with("de Léa")));
+    run(&mut h, Cmd::Undo);
+    assert_eq!(h.state().project.shots.iter().filter(|s| s.value("action").contains("Paul")).count(), 3);
+    let p = h.get_by_label("Fermer").rect().center();
+    click(&mut h, p);
+    assert!(h.state().find.is_none());
+}
+
+#[test]
+fn plans_copies_entre_projets() {
+    let mut h = filled();
+    let png = home().join("decor.png");
+    std::fs::write(&png, test_png(64, 36)).unwrap();
+    h.state_mut().click_shot(1, Modifiers::NONE);
+    h.state_mut().import_image_path(&png, None);
+    h.state_mut().selection.clear();
+    h.state_mut().click_shot(0, Modifiers::NONE);
+    h.state_mut().click_shot(1, Modifiers::SHIFT);
+    run(&mut h, Cmd::CopyShots);
+    let src = home().join("source.storycraft");
+    assert!(h.state_mut().save_to(&src));
+    // Autre projet, autre ratio.
+    h.state_mut().new_project(Setup { ratio: Ratio::PRESETS[1], ..Default::default() });
+    h.state_mut().mutate("", |p| p.title = "Autre".into());
+    h.run_steps(2);
+    let n = h.state().project.shots.len();
+    run(&mut h, Cmd::Paste);
+    h.run_steps(2);
+    let p = &h.state().project;
+    assert!(p.shots.len() >= 2 && p.shots.len() <= n + 2);
+    assert_eq!((p.sequences.len(), p.sequences[0].name.as_str()), (1, "Cuisine"));
+    assert!(p.used_assets().iter().all(|k| h.state().assets.get(k).is_some()) && !p.used_assets().is_empty());
+    assert_eq!(h.state().shot_sel.len(), 2);
+    run(&mut h, Cmd::Undo);
+    assert!(h.state().project.sequences.is_empty());
+    // Depuis un fichier, avec un choix.
+    h.state_mut().pick_shots_from(&src);
+    h.run_steps(3);
+    click_label(&mut h, "Aucun");
+    click_label(&mut h, "Choisir le plan 2");
+    shot(&mut h, "91-plans-autre-projet");
+    click_label(&mut h, "Importer");
+    let p = &h.state().project;
+    assert!(p.shots.iter().any(|s| s.value("action").contains("voiture")) ^ p.shots.iter().any(|s| s.value("action").contains("maison")), "un seul plan choisi");
+    // Des objets copiés suivent aussi, avec leur image.
+    h.state_mut().open_path(&src);
+    h.state_mut().click_shot(1, Modifiers::NONE);
+    run(&mut h, Cmd::SelectAll);
+    run(&mut h, Cmd::Copy);
+    h.state_mut().new_project(Setup::default());
+    run(&mut h, Cmd::Paste);
+    let k = h.state().project.used_assets();
+    assert!(k.len() == 1 && h.state().assets.get(&k[0]).is_some());
+}
+
+#[test]
+fn statuts() {
+    let mut h = filled();
+    h.state_mut().click_shot(2, Modifiers::NONE);
+    h.state_mut().click_shot(3, Modifiers::SHIFT);
+    run(&mut h, Cmd::Status(Status::Done));
+    assert_eq!(h.state().project.shots.iter().filter(|s| s.status == Status::Done).count(), 3);
+    assert_eq!(h.state().common_status(), Some(Status::Done));
+    h.state_mut().tab = Tab::Shot;
+    h.run_steps(3);
+    shot(&mut h, "92-statuts");
+    run(&mut h, Cmd::Undo);
+    assert_eq!(h.state().project.shots.iter().filter(|s| s.status == Status::Done).count(), 1);
+    // Un double n'est ni validé ni tourné.
+    h.state_mut().click_shot(1, Modifiers::NONE);
+    run(&mut h, Cmd::DuplicateShot);
+    assert_eq!(h.state().project.shots[2].status, Status::Todo);
+}
+
+/// Repères et calque fantôme s'affichent, mais n'arrivent dans aucun export.
+#[test]
+fn reperes_et_fantome() {
+    let mut h = filled();
+    let s = h.state().project.shots[1].id;
+    h.state_mut().activate(Some(s));
+    h.state_mut().goto_page(0);
+    h.run_steps(3);
+    let before = (page::export_pdf(&h.state().project, &h.state().assets).unwrap(), export::shot_image(&h.state().project, &h.state().assets, 1, 400.0, export::ImageKind::Png).unwrap());
+    let plain = h.render().unwrap();
+    for g in crate::commands::Guide::ALL {
+        run(&mut h, Cmd::Guide(g));
+    }
+    run(&mut h, Cmd::ToggleGhost);
+    h.run_steps(3);
+    shot(&mut h, "93-reperes-fantome");
+    let shown = h.render().unwrap();
+    assert!(plain.pixels().zip(shown.pixels()).filter(|(a, b)| a != b).count() > 5000);
+    let after = (page::export_pdf(&h.state().project, &h.state().assets).unwrap(), export::shot_image(&h.state().project, &h.state().assets, 1, 400.0, export::ImageKind::Png).unwrap());
+    assert_eq!(before.1, after.1);
+    assert_eq!(before.0.len(), after.0.len());
+    click_label(&mut h, "Repères de composition et calque fantôme");
+    shot(&mut h, "94-menu-reperes");
+    key(&mut h, Key::Escape);
+    // 9:16 : le cadre vertical occupe toute la case, zone sûre comprise.
+    use crate::guides::*;
+    let f = egui::Rect::from_min_size(pos2(0.0, 0.0), vec2(1600.0, 900.0));
+    let v = vertical_frame(f);
+    assert!((v.width() - 506.25).abs() < 0.01 && v.height() == 900.0 && v.center() == f.center());
+    let tall = egui::Rect::from_min_size(pos2(0.0, 0.0), vec2(900.0, 1600.0));
+    assert_eq!(vertical_frame(tall), tall);
+    assert!(tall.contains_rect(vertical_safe(tall)));
+}
+
+#[test]
+fn pipette_palette_opacite() {
+    let mut h = project();
+    key(&mut h, Key::M);
+    h.state_mut().style.fill = Some(Rgba::rgb(0x12, 0x34, 0x56));
+    let (a, b) = (at(&h, 0, 0.1, 0.2), at(&h, 0, 0.4, 0.8));
+    drag(&mut h, a, b);
+    h.state_mut().style.fill = None;
+    let (a, b) = (at(&h, 0, 0.6, 0.2), at(&h, 0, 0.9, 0.8));
+    drag(&mut h, a, b);
+    let second = items(&h, 0)[1].id;
+    key(&mut h, Key::I);
+    assert_eq!(h.state().tool, Tool::Eyedropper);
+    h.state_mut().selection = vec![second];
+    let p = at(&h, 0, 0.25, 0.5);
+    click(&mut h, p);
+    let stroke = |h: &H| if let Kind::Path { style, .. } = &items(h, 0)[1].kind { (style.stroke, style.fill) } else { panic!() };
+    assert_eq!(stroke(&h).0, Some(Rgba::rgb(0x12, 0x34, 0x56)));
+    h.event_modifiers(Event::PointerMoved(p), Modifiers::SHIFT);
+    h.step();
+    button(&mut h, p, true, Modifiers::SHIFT);
+    button(&mut h, p, false, Modifiers::SHIFT);
+    h.run_steps(25);
+    assert_eq!(stroke(&h).1, Some(Rgba::rgb(0x12, 0x34, 0x56)));
+    // Depuis une palette : une seule prise, puis retour à l'outil d'avant.
+    key(&mut h, Key::V);
+    h.state_mut().selection = vec![second];
+    h.state_mut().start_picking(PickTarget::Fill);
+    let p = at(&h, 0, 0.5, 0.5);
+    click(&mut h, p);
+    assert_eq!((stroke(&h).1, h.state().tool), (Some(Rgba::WHITE), Tool::Select));
+    // Palette du projet.
+    h.state_mut().selection = vec![second];
+    h.state_mut().set_fill(Some(Rgba::rgb(9, 99, 199)));
+    h.run_steps(2);
+    let w = well(&h, "Fond");
+    click(&mut h, w);
+    click_label(&mut h, "Ajouter cette couleur à la palette");
+    assert_eq!(h.state().project.palette, [Rgba::rgb(9, 99, 199)]);
+    h.run_steps(3);
+    shot(&mut h, "95-palette");
+    assert!(h.query_by_label("Palette du projet #0963c7").is_some());
+    key(&mut h, Key::Escape);
+    // Opacité : un seul pas d'annulation par réglage, aperçu changé.
+    h.state_mut().selection = vec![second];
+    let img = |h: &H| export::color_at(&h.state().project, &h.state().assets, 0, kurbo::Point::new(1200.0, 450.0)).unwrap();
+    let full = img(&h);
+    h.state_mut().set_opacity(0.5);
+    h.state_mut().set_opacity(0.3);
+    assert_ne!(img(&h), full);
+    h.state_mut().tab = Tab::Properties;
+    h.run_steps(3);
+    shot(&mut h, "96-opacite");
+    run(&mut h, Cmd::Undo);
+    assert_eq!((items(&h, 0)[1].opacity, img(&h)), (1.0, full));
+}
+
+#[test]
+fn export_resolve_et_presentation() {
+    let mut h = filled();
+    let png = home().join("logo.png");
+    std::fs::write(&png, test_png(120, 40)).unwrap();
+    run(&mut h, Cmd::Export);
+    click_label(&mut h, "DaVinci Resolve");
+    shot(&mut h, "97-export-resolve");
+    click_label(&mut h, "PDF");
+    click_label(&mut h, "Présentation");
+    h.state_mut().set_logo(&png);
+    h.run_steps(3);
+    shot(&mut h, "98-export-presentation");
+    key(&mut h, Key::Escape);
+    let pdf = home().join("presentation.pdf");
+    assert!(h.state_mut().export_pdf_to(&pdf, "", Some(Default::default())));
+    assert!(std::fs::read(&pdf).unwrap().starts_with(b"%PDF"));
+    let x = home().join("La nuit.fcpxml");
+    let a = ExportArgs { format: Format::Timeline(timeline::Kind::Fcpxml), pages: String::new(), selected: false, width: 320, present: None, rate: timeline::Rate::DEFAULT, fallback: 3.0, sep: ';' };
+    assert!(h.state_mut().export_timeline_to(&x, &a));
+    assert_eq!(std::fs::read_dir(timeline::image_dir(&x)).unwrap().count(), 4);
+    assert!(std::fs::read_to_string(&x).unwrap().contains("Séquence 1 : Cuisine"));
+    // Le logo suit le projet enregistré.
+    let f = home().join("logo.storycraft");
+    assert!(h.state_mut().save_to(&f));
+    let (p, assets) = store::load(&f).unwrap();
+    assert!(assets.get(p.cover.logo.as_ref().unwrap()).is_some());
+}
+
+#[test]
+fn collages() {
+    use crate::clip::{Clip, Data};
+    let mut h = project();
+    let set = |h: &mut H, d: Data| h.state_mut().clip = Clip::Memory(d);
+    set(&mut h, Data::Image(4, 2, vec![200; 32]));
+    run(&mut h, Cmd::Paste);
+    assert!(matches!(&items(&h, 0)[0].kind, Kind::Image(i) if i.w == 4.0));
+    set(&mut h, Data::Text("Bonjour\ttoi\nligne 2".into()));
+    h.event(Event::Paste("Bonjour".into()));
+    h.run_steps(2);
+    assert!(matches!(&items(&h, 0)[1].kind, Kind::Text(t) if t.text == "Bonjour toi\nligne 2"));
+    // Une copie faite ici l'emporte, jusqu'à une copie faite ailleurs.
+    run(&mut h, Cmd::Copy);
+    run(&mut h, Cmd::Paste);
+    assert_eq!(items(&h, 0).len(), 3);
+    let files: Vec<PathBuf> = ["plan 10.png", "plan 2.png", "plan 1.png"].iter().map(|n| home().join(n)).collect();
+    for (i, f) in files.iter().enumerate() {
+        std::fs::write(f, test_png(16 + i as u32, 9)).unwrap();
+    }
+    set(&mut h, Data::Files(files.clone()));
+    run(&mut h, Cmd::Paste);
+    // Le premier plan est dessiné : les images vont dans le deuxième (vide), puis dans de nouveaux plans.
+    let names: Vec<Vec<String>> = h.state().project.shots.iter().map(|s| s.items.iter().map(|n| n.name.clone()).collect()).collect();
+    assert_eq!(names.len(), 4, "{names:?}");
+    assert_eq!(names[1..4], [vec!["plan 1".to_string()], vec!["plan 2".into()], vec!["plan 10".into()]], "{names:?}");
+    run(&mut h, Cmd::Undo);
+    assert_eq!(h.state().project.shots.len(), 2, "un seul pas d'annulation");
+    set(&mut h, Data::Files(vec![home().join("inconnu.xyz")]));
+    run(&mut h, Cmd::Paste);
+    assert_eq!(items(&h, 0).len(), 3);
+    // Une image illisible est signalée, les autres passent.
+    let bad = home().join("abimee.png");
+    std::fs::write(&bad, b"rien").unwrap();
+    h.state_mut().import_images(&[files[0].clone(), bad]);
+    assert!(matches!(h.state().dialogs.last(), Some(Dialog::Message { .. })));
+}
+
+#[test]
+fn decoupage_csv() {
+    let mut h = filled();
+    let f = home().join("decoupage.csv");
+    assert!(h.state_mut().export_csv_to(&f, ';'));
+    h.state_mut().dirty = false;
+    run(&mut h, Cmd::Close);
+    // Sans projet ouvert : le découpage en crée un.
+    h.state_mut().import_csv_path(&f);
+    h.run_steps(3);
+    let p = &h.state().project;
+    assert!(h.state().open && h.state().dirty);
+    assert_eq!((p.shots.len(), p.sequences.len(), p.title.as_str()), (4, 1, "decoupage"));
+    assert_eq!(p.shots[1].status, Status::Done);
+    shot(&mut h, "99-decoupage");
+    let last = h.state().project.shots[3].id;
+    h.state_mut().activate(Some(last));
+    h.state_mut().import_csv_path(&f);
+    assert_eq!(h.state().project.shots.len(), 8);
+    run(&mut h, Cmd::Undo);
+    assert_eq!(h.state().project.shots.len(), 4);
+    std::fs::write(&f, "n'importe quoi").unwrap();
+    h.state_mut().import_csv_path(&f);
+    assert!(matches!(h.state().dialogs.last(), Some(Dialog::Message { .. })));
+}
+
+#[test]
+fn vue_grille() {
+    let mut h = filled();
+    for _ in 0..8 {
+        run(&mut h, Cmd::AddShot);
+    }
+    let order = |h: &H| h.state().project.shots.iter().map(|s| s.id).collect::<Vec<_>>();
+    let before = order(&h);
+    h.key_press_modifiers(Modifiers { alt: true, ..Modifiers::COMMAND }, Key::G);
+    h.run_steps(4);
+    assert!(h.state().grid);
+    shot(&mut h, "100-grille");
+    // La liste de gauche montre aussi ces vignettes : celles de la grille sont au centre.
+    let tile = |h: &H, n: &str| {
+        let l = format!("Vignette plan {n}");
+        h.get_all_by_label(&l).map(|n| n.rect()).find(|r| r.min.x > 225.0).unwrap()
+    };
+    let (a, b) = (tile(&h, "3"), tile(&h, "1"));
+    drag(&mut h, a.center(), pos2(b.min.x + 4.0, b.center().y));
+    h.run_steps(2);
+    let after = order(&h);
+    assert_eq!(after[2], before[4], "le plan 3 passe avant le plan 1");
+    run(&mut h, Cmd::Undo);
+    assert_eq!(order(&h), before);
+    let a = tile(&h, "2");
+    click(&mut h, a.center());
+    key(&mut h, Key::Delete);
+    assert_eq!(h.state().project.shots.len(), before.len() - 1);
+    run(&mut h, Cmd::Undo);
+    let a = tile(&h, "1");
+    double_click(&mut h, a.center());
+    assert!(!h.state().grid && h.state().active == Some(before[2]));
+    // Petite et grande vignettes, beaucoup de plans.
+    run(&mut h, Cmd::ToggleGrid);
+    h.state_mut().mutate("", |p| (0..300).for_each(|_| _ = p.add_shot(5)));
+    for k in [120.0, 420.0] {
+        h.state_mut().grid_size = k;
+        h.run_steps(3);
+    }
+    shot(&mut h, "101-grille-grande");
+}
+
+#[test]
+fn historique_et_mises_a_jour() {
+    let mut h = filled();
+    run(&mut h, Cmd::Versions);
+    assert!(matches!(h.state().dialogs.last(), Some(Dialog::Message { .. })), "pas encore enregistré");
+    key(&mut h, Key::Escape);
+    let f = home().join("versions.storycraft");
+    assert!(h.state_mut().save_to(&f));
+    let n = h.state().project.shots.len();
+    h.state_mut().mutate("", |p| p.shots.truncate(2));
+    run(&mut h, Cmd::SaveVersion);
+    assert_eq!(store::versions(&f).len(), 2);
+    run(&mut h, Cmd::Versions);
+    if let Some(Dialog::Versions(d)) = h.state_mut().dialogs.last_mut() {
+        d.at = 1;
+    }
+    h.run_steps(3);
+    shot(&mut h, "102-versions");
+    click_label(&mut h, "Restaurer");
+    assert_eq!((h.state().project.shots.len(), h.state().path.as_ref()), (n, Some(&f)));
+    run(&mut h, Cmd::Undo);
+    assert_eq!(h.state().project.shots.len(), 2);
+    // Une copie n'a pas de fichier.
+    h.state_mut().dirty = false;
+    run(&mut h, Cmd::Versions);
+    if let Some(Dialog::Versions(d)) = h.state_mut().dialogs.last_mut() {
+        d.at = d.list.len() - 1;
+    }
+    h.run_steps(2);
+    click_label(&mut h, "Ouvrir une copie");
+    assert!(h.state().path.is_none() && h.state().dirty && h.state().project.shots.len() == n);
+
+    // Mises à jour : rien ne part sans accord.
+    let mut h = harness();
+    fn never() -> Result<Vec<u8>, String> {
+        panic!("accès réseau non demandé")
+    }
+    fn newer() -> Result<Vec<u8>, String> {
+        Ok(br#"{"tag_name": "v99.1.0"}"#.to_vec())
+    }
+    h.state_mut().updates.fetch = never;
+    assert!(!h.state().settings.check_updates);
+    h.run_steps(5);
+    assert!(!h.state().checking());
+    h.state_mut().updates.fetch = newer;
+    run(&mut h, Cmd::CheckUpdates);
+    for _ in 0..50 {
+        h.run_steps(1);
+        if h.state().updates.found.is_some() {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    assert_eq!(h.state().updates.found.as_deref(), Some("99.1.0"));
+    run(&mut h, Cmd::Settings);
+    shot(&mut h, "103-mises-a-jour");
+}
+
+/// Les nouveaux écrans, en anglais.
+#[test]
+fn nouveautes_en_anglais() {
+    let mut h = filled();
+    h.state_mut().set_ui_lang(Some(Lang::EN));
+    h.state_mut().find = Some(Default::default());
+    h.state_mut().grid = true;
+    h.run_steps(3);
+    shot(&mut h, "104-en-grille");
+    h.state_mut().grid = false;
+    for (page, name) in [(crate::settings::Page::General, "105-en-general"), (crate::settings::Page::Files, "106-en-fichiers"), (crate::settings::Page::Keys, "107-en-raccourcis")] {
+        h.state_mut().settings_dialog(page);
+        h.run_steps(3);
+        shot(&mut h, name);
+        key(&mut h, Key::Escape);
+    }
+    run(&mut h, Cmd::New);
+    h.run_steps(2);
+    shot(&mut h, "108-en-nouveau");
+    key(&mut h, Key::Escape);
+    let miss: Vec<String> = i18n::missing().into_iter().filter(|m| !m.ends_with(" mm")).collect();
+    assert!(miss.is_empty(), "{miss:?}");
 }

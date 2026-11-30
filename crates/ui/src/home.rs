@@ -14,7 +14,7 @@ use egui::{Align2, Color32, Frame, Margin, RichText, ScrollArea, Sense, Stroke, 
 
 impl StoryApp {
     pub fn home(&mut self, ui: &mut Ui) {
-        let frame = Frame::new().fill(theme::CANVAS).inner_margin(Margin::same(28));
+        let frame = Frame::new().fill(theme::canvas()).inner_margin(Margin::same(28));
         egui::CentralPanel::default().frame(frame).show(ui, |ui| {
             ScrollArea::vertical().auto_shrink(false).show(ui, |ui| {
                 let w = ui.available_width().min(920.0);
@@ -46,12 +46,15 @@ impl StoryApp {
         ui.add_space(16.0);
         let ctx = ui.ctx().clone();
         ui.horizontal(|ui| {
-            let primary = egui::Button::new(RichText::new(tr("Nouveau projet")).color(Color32::from_gray(20)).font(theme::semibold(13.0))).fill(theme::ACCENT).min_size(vec2(150.0, 32.0));
+            let primary = egui::Button::new(RichText::new(tr("Nouveau projet")).color(theme::on_accent()).font(theme::semibold(13.0))).fill(theme::accent()).min_size(vec2(150.0, 32.0));
             if ui.add(primary).clicked() {
                 self.run(&ctx, Cmd::New);
             }
             if ui.add(egui::Button::new(tr("Ouvrir…")).min_size(vec2(110.0, 32.0))).clicked() {
                 self.run(&ctx, Cmd::Open);
+            }
+            if ui.add(egui::Button::new(tr("Importer un découpage (CSV)…")).min_size(vec2(110.0, 32.0))).clicked() {
+                self.run(&ctx, Cmd::ImportCsv);
             }
             if ui.add(egui::Button::new(crate::commands::label(&Cmd::Settings)).min_size(vec2(110.0, 32.0))).clicked() {
                 self.run(&ctx, Cmd::Settings);
@@ -86,18 +89,25 @@ impl StoryApp {
                 None => {}
             }
         }
+        if !self.settings.recent.is_empty() {
+            self.recent_grid(ui);
+        }
         ui.add_space(20.0);
         section(ui, tr("Démarrer avec un modèle"));
         let mut pick = None;
         ui.horizontal_wrapped(|ui| {
             ui.spacing_mut().item_spacing = vec2(10.0, 10.0);
-            for (i, t) in self.templates.iter().enumerate() {
+            // Les modèles par usage d'abord : ils parlent à qui découvre l'app.
+            let mut order: Vec<usize> = (0..self.templates.len()).collect();
+            order.sort_by_key(|i| !self.templates[*i].by_use());
+            for i in order {
+                let t = &self.templates[i];
                 let (r, resp) = ui.allocate_exact_size(vec2(150.0, 150.0), Sense::click());
-                let bg = if resp.hovered() { theme::HOVER } else { theme::PANEL };
-                ui.painter().rect(r, 8.0, bg, Stroke::new(1.0, if resp.hovered() { theme::ACCENT } else { theme::DIVIDER }), egui::StrokeKind::Inside);
+                let bg = if resp.hovered() { theme::hover() } else { theme::panel() };
+                ui.painter().rect(r, 8.0, bg, Stroke::new(1.0, if resp.hovered() { theme::accent() } else { theme::divider() }), egui::StrokeKind::Inside);
                 page_icon(ui, egui::Rect::from_center_size(r.center() - vec2(0.0, 16.0), vec2(96.0, 96.0)), &t.setup);
                 let label = egui::Rect::from_min_max(egui::pos2(r.min.x + 8.0, r.max.y - 40.0), r.max - vec2(8.0, 4.0));
-                text_rows(ui, label, &t.name, 12.0, theme::TEXT, Align2::CENTER_CENTER, 2);
+                text_rows(ui, label, &t.name, 12.0, theme::text(), Align2::CENTER_CENTER, 2);
                 let name = t.name.clone();
                 resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, &name));
                 if resp.on_hover_text(&t.name).clicked() {
@@ -108,9 +118,6 @@ impl StoryApp {
         if let Some(i) = pick {
             let setup = self.settings.setup(&self.templates[i], self.settings.new_lang());
             self.new_project(setup);
-        }
-        if !self.settings.recent.is_empty() {
-            self.recent_grid(ui);
         }
         ui.add_space(20.0);
     }
@@ -129,28 +136,28 @@ impl StoryApp {
                 let card = self.recents.cards.get(p);
                 let missing = !matches!(card, Some(c) if c.exists) && card.is_some();
                 let hover = resp.hovered() && !missing;
-                let edge = if hover { theme::ACCENT } else { theme::DIVIDER };
-                ui.painter().rect(r, 8.0, if hover { theme::HOVER } else { theme::PANEL }, Stroke::new(1.0, edge), egui::StrokeKind::Inside);
+                let edge = if hover { theme::accent() } else { theme::divider() };
+                ui.painter().rect(r, 8.0, if hover { theme::hover() } else { theme::panel() }, Stroke::new(1.0, edge), egui::StrokeKind::Inside);
                 let pic = egui::Rect::from_min_size(r.min + vec2(8.0, 8.0), vec2(158.0, 146.0));
-                ui.painter().rect_filled(pic, 5.0, theme::SUNKEN);
+                ui.painter().rect_filled(pic, 5.0, theme::sunken());
                 match card.and_then(|c| c.tex.as_ref()) {
                     Some(t) => {
                         let s = t.size_vec2();
                         let at = egui::Rect::from_center_size(pic.center(), s * (134.0 / s.y).min(146.0 / s.x));
                         ui.painter().image(t.id(), at, egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)), Color32::WHITE);
                     }
-                    None => self.icons.paint(ui.painter(), if missing { "circle-off" } else { "sc-shot" }, pic.center(), 26.0, theme::DISABLED),
+                    None => self.icons.paint(ui.painter(), if missing { "circle-off" } else { "sc-shot" }, pic.center(), 26.0, theme::disabled()),
                 }
                 let name = p.file_stem().unwrap_or_default().to_string_lossy().into_owned();
                 let line = |k: f32| egui::Rect::from_min_size(egui::pos2(r.min.x + 10.0, pic.max.y + 6.0 + k * 19.0), vec2(154.0, 18.0));
-                text_in(ui, line(0.0), &name, 13.0, if missing { theme::DISABLED } else { theme::TEXT }, Align2::LEFT_CENTER);
+                text_in(ui, line(0.0), &name, 13.0, if missing { theme::disabled() } else { theme::text() }, Align2::LEFT_CENTER);
                 let dir = p.parent().and_then(Path::file_name).unwrap_or_default().to_string_lossy().into_owned();
                 let sub = match card {
                     Some(c) if !c.exists => tr("Introuvable").to_string(),
                     Some(Card { when: Some(t), .. }) => format!("{}  ·  {dir}", ago(t.elapsed().unwrap_or_default())),
                     _ => dir,
                 };
-                text_in(ui, line(1.0), &sub, 11.5, theme::FAINT, Align2::LEFT_CENTER);
+                text_in(ui, line(1.0), &sub, 11.5, theme::faint(), Align2::LEFT_CENTER);
                 resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, &name));
                 if resp.clicked() {
                     open = Some(i);
@@ -181,8 +188,18 @@ impl StoryApp {
     }
 }
 
+/// Ouvre un dossier dans le Finder ou l'explorateur.
+pub fn open_dir(dir: &Path) {
+    let cmd = match std::env::consts::OS {
+        "macos" => "open",
+        "windows" => "explorer",
+        _ => "xdg-open",
+    };
+    let _ = std::process::Command::new(cmd).arg(dir).spawn();
+}
+
 /// Montre un fichier dans le Finder ou l'explorateur.
-fn reveal(p: &Path) {
+pub fn reveal(p: &Path) {
     let dir = p.parent().unwrap_or(p);
     let mut c = match std::env::consts::OS {
         "macos" => {
@@ -276,7 +293,7 @@ fn thumbnail(path: &Path, scale: f64) -> Option<egui::ColorImage> {
     .ok()?
 }
 
-fn ago(d: std::time::Duration) -> String {
+pub fn ago(d: std::time::Duration) -> String {
     let m = d.as_secs() / 60;
     match m {
         0 => tr("à l'instant").into(),

@@ -77,6 +77,8 @@ impl Ctx<'_> {
         for op in &scene.ops {
             let hidden = clips.contains(&false);
             match op {
+                Op::PushLayer { opacity, .. } => s.push_opacity(NormalizedF32::new(*opacity as f32).unwrap_or(NormalizedF32::ONE)),
+                Op::PopLayer => s.pop(),
                 Op::Path { .. } | Op::Text { .. } | Op::Image { .. } if hidden => {}
                 Op::Path { path: p, fill: f, stroke } => {
                     let Some(p) = path(p) else { continue };
@@ -150,7 +152,7 @@ impl Ctx<'_> {
 }
 
 /// Écrit les pages dans un document PDF.
-pub fn write(title: &str, pages: &[Scene], assets: &Assets) -> Result<Vec<u8>, String> {
+pub fn write(title: &str, lang: crate::Lang, pages: &[Scene], assets: &Assets) -> Result<Vec<u8>, String> {
     let mut doc = Document::new();
     let mut ctx = Ctx { assets, fonts: HashMap::new(), images: HashMap::new() };
     for scene in pages {
@@ -161,6 +163,6 @@ pub fn write(title: &str, pages: &[Scene], assets: &Assets) -> Result<Vec<u8>, S
         s.finish();
         page.finish();
     }
-    doc.set_metadata(Metadata::new().title(title.to_string()).creator("StoryCraft".into()).language("fr".into()));
+    doc.set_metadata(Metadata::new().title(title.to_string()).creator("StoryCraft".into()).language(lang.code().into()));
     doc.finish().map_err(|e| crate::tf!("Export PDF : {e}", e = format!("{e:?}")))
 }

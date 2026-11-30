@@ -5,6 +5,7 @@ pub mod color;
 pub mod export;
 pub mod fonts;
 pub mod i18n;
+pub mod import;
 pub mod layout;
 pub mod model;
 pub mod node;
@@ -14,7 +15,10 @@ pub mod pdf;
 pub mod presets;
 pub mod raster;
 pub mod scene;
+pub mod search;
 pub mod store;
+pub mod timeline;
+pub mod update;
 
 pub use assets::{Asset, Assets};
 pub use color::Rgba;

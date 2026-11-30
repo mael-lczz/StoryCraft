@@ -252,6 +252,27 @@ fn main() {
         }
         println!("presets : {} modèles, {} pages", lib.len(), p.page_count());
     }
+    // Formats de page, opacités et présentation.
+    for page in PageFormat::ALL {
+        for o in [Orientation::Portrait, Orientation::Landscape] {
+            let (mut p, mut assets) = projet(Setup { page, orientation: o, per_page: 4, ..Default::default() }, 6);
+            for (i, n) in p.shots.iter_mut().flat_map(|s| &mut s.items).enumerate() {
+                n.opacity = [0.25, 0.5, 0.75, 1.0][i % 4];
+            }
+            p.cover = Cover { subtitle: "Dossier de présentation".into(), credits: "Client : Maison X\nRéalisation : Y\nNovembre".into(), logo: assets.0.iter().find(|(_, a)| !a.jpeg).map(|x| x.0.clone()) };
+            let name = format!("format_{page:?}_{o:?}").to_lowercase();
+            let scenes = page::scenes(&p, &assets);
+            std::fs::write(format!("{dir}/{name}.pdf"), page::export_pdf(&p, &assets).unwrap()).unwrap();
+            let shown = page::presentation(&p, &assets, &[0, 1], &Default::default());
+            std::fs::write(format!("{dir}/{name}_presentation.pdf"), page::export_presentation(&p, &assets, &[0, 1], &Default::default()).unwrap()).unwrap();
+            for (base, list) in [(name.clone(), &scenes), (format!("{name}_presentation"), &shown)] {
+                for (i, s) in list.iter().enumerate() {
+                    raster::render_page(s, &assets, scale).unwrap().save_png(format!("{dir}/{base}_apercu{}.png", i + 1)).unwrap();
+                }
+            }
+            assets.0.clear();
+        }
+    }
     // Cas particuliers : police de secours, NFD, transparences, découpe vide, profil colorimétrique.
     let (mut p, mut assets) = projet(Setup { per_page: 4, ..Default::default() }, 4);
     p.title = "Cas particuliers : e\u{301}te\u{301}, 日本語, Ω, ★".into();

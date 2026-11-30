@@ -294,6 +294,114 @@ fn draw_value(page: &mut Page, slot: Slot, fit: &Fitted, rect: Rect, hide: Optio
     page.zones.push(Zone { slot, rect, font: fit.font, bold: false, overflow: fit.overflow, multiline });
 }
 
+/// Réglages du PDF de présentation.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Presentation {
+    pub cover: bool,
+    /// Logo au bas de chaque page.
+    pub logo: bool,
+    pub hide_technical: bool,
+}
+
+impl Default for Presentation {
+    fn default() -> Self {
+        Presentation { cover: true, logo: true, hide_technical: true }
+    }
+}
+
+/// Image ramenée dans `r`, sans déformation.
+fn logo(s: &mut Scene, assets: &Assets, key: &str, r: Rect, anchor: f64) {
+    let Some(a) = assets.get(key) else { return };
+    let (w, h) = (a.w as f64, a.h as f64);
+    let k = (r.width() / w).min(r.height() / h);
+    let at = (r.x0 + (r.width() - w * k) * anchor, r.y0 + (r.height() - h * k) / 2.0);
+    s.ops.push(Op::Image { asset: key.into(), m: Affine::translate(at) * Affine::scale(k) });
+}
+
+/// Couverture : logo, titre, sous-titre, chiffres du projet et crédits.
+pub fn cover(p: &Project, assets: &Assets) -> Scene {
+    let (w, h) = page_size(p.setup.page, p.setup.orientation);
+    let mut s = Scene { w, h, ops: Vec::new() };
+    s.fill(Rect::new(0.0, 0.0, w, h).to_path(0.1), Rgba::WHITE);
+    let unit = w.min(h) / 595.276;
+    let inner = w * 0.76;
+    let x0 = (w - inner) / 2.0;
+    let center = |s: &mut Scene, y: f64, size: f64, font, color, t: &str| {
+        let tw = fonts::width(font, size, t);
+        s.text((w - tw) / 2.0, y, size, font, color, t);
+    };
+    let logo_h = if let Some(k) = p.cover.logo.as_ref().filter(|k| assets.get(k).is_some()) {
+        logo(&mut s, assets, k, Rect::new(x0 + inner * 0.15, h * 0.12, x0 + inner * 0.85, h * 0.36), 0.5);
+        h * 0.36
+    } else {
+        h * 0.24
+    };
+    // Titre : jusqu'à trois lignes.
+    let text = if p.title.trim().is_empty() { "Storyboard".to_string() } else { one_line(&p.title) };
+    let mut size = 40.0 * unit;
+    let mut lines = fonts::wrap(FontId::SemiBold, size, &text, inner);
+    while lines.len() > 3 && size > 14.0 * unit {
+        size -= unit;
+        lines = fonts::wrap(FontId::SemiBold, size, &text, inner);
+    }
+    lines.truncate(3);
+    let mut y = logo_h + h * 0.07 + size;
+    for l in &lines {
+        center(&mut s, y, size, FontId::SemiBold, Rgba::INK, &fonts::ellipsize(FontId::SemiBold, size, l, inner));
+        y += size * 1.2;
+    }
+    let sub = 17.0 * unit;
+    if !p.cover.subtitle.trim().is_empty() {
+        y += sub * 0.2;
+        for l in fonts::wrap(FontId::Regular, sub, &one_line(&p.cover.subtitle), inner).iter().take(2) {
+            center(&mut s, y, sub, FontId::Regular, GREY, l);
+            y += sub * 1.3;
+        }
+    }
+    let rule = y + 2.0 * unit;
+    s.line(w / 2.0 - 30.0 * unit, rule, w / 2.0 + 30.0 * unit, rule, 1.6 * unit, Rgba::INK);
+    let n = p.shots.len();
+    let mut info = p.lang.fill(if p.lang.one(n) { "{n} plan" } else { "{n} plans" }, &[("n", &n)]);
+    if p.total_seconds() > 0.0 {
+        info = format!("{info}   ·   {}", format_duration(p.total_seconds(), p.lang));
+    }
+    center(&mut s, rule + 26.0 * unit, 11.0 * unit, FontId::Regular, GREY, &info);
+    // Crédits, au bas de la page.
+    let size = 10.5 * unit;
+    let room = ((h - MARGIN - rule - 60.0 * unit) / (size * 1.45)).floor().max(0.0) as usize;
+    let credits = fonts::nfc(p.cover.credits.trim());
+    let lines: Vec<String> = credits.lines().flat_map(|l| fonts::wrap(FontId::Regular, size, l, inner)).take(room).collect();
+    let mut y = h - MARGIN * 1.4 - lines.len().saturating_sub(1) as f64 * size * 1.45;
+    for l in &lines {
+        center(&mut s, y, size, FontId::Regular, GREY, l);
+        y += size * 1.45;
+    }
+    s
+}
+
+/// Pages de présentation (à partir de 0), précédées de la couverture.
+pub fn presentation(p: &Project, assets: &Assets, pages: &[usize], o: &Presentation) -> Vec<Scene> {
+    let mut shown = p.clone();
+    if o.hide_technical {
+        shown.setup.fields.iter_mut().filter(|f| f.place == Place::Technical).for_each(|f| f.visible = false);
+    }
+    let l = crate::layout(&shown.setup);
+    let mut out: Vec<Scene> = if o.cover { vec![cover(p, assets)] } else { Vec::new() };
+    for i in pages.iter().filter(|i| **i < p.page_count()) {
+        let mut s = build(&shown, &l, assets, *i, None).scene;
+        if let Some(k) = p.cover.logo.as_ref().filter(|_| o.logo) {
+            logo(&mut s, assets, k, Rect::new(l.page_w - MARGIN - 110.0, l.page_h - 22.0, l.page_w - MARGIN, l.page_h - 6.0), 1.0);
+        }
+        out.push(s);
+    }
+    out
+}
+
+pub fn export_presentation(p: &Project, assets: &Assets, pages: &[usize], o: &Presentation) -> Result<Vec<u8>, String> {
+    let title = if p.title.trim().is_empty() { "Storyboard" } else { p.title.trim() };
+    crate::pdf::write(title, p.lang, &presentation(p, assets, pages, o), assets)
+}
+
 /// Toutes les pages.
 pub fn scenes(p: &Project, assets: &Assets) -> Vec<Scene> {
     let l = crate::layout(&p.setup);
@@ -310,5 +418,5 @@ pub fn export_pdf_pages(p: &Project, assets: &Assets, pages: &[usize]) -> Result
     let title = if p.title.trim().is_empty() { "Storyboard" } else { p.title.trim() };
     let l = crate::layout(&p.setup);
     let scenes: Vec<Scene> = pages.iter().filter(|i| **i < p.page_count()).map(|i| build(p, &l, assets, *i, None).scene).collect();
-    crate::pdf::write(title, &scenes, assets)
+    crate::pdf::write(title, p.lang, &scenes, assets)
 }

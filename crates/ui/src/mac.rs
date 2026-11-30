@@ -30,12 +30,26 @@ fn accel(cmd: &Cmd) -> Option<Accelerator> {
     if s.modifiers.alt {
         m |= Modifiers::ALT;
     }
+    // Sans ⌘, le menu prendrait la touche aux champs de saisie : l'app s'en charge.
+    if !commands::works_while_typing(&s) {
+        return None;
+    }
     use Key::*;
+    #[rustfmt::skip]
     let code = match s.logical_key {
-        A => Code::KeyA, C => Code::KeyC, D => Code::KeyD, E => Code::KeyE, G => Code::KeyG, H => Code::KeyH, N => Code::KeyN,
-        O => Code::KeyO, P => Code::KeyP, Q => Code::KeyQ, R => Code::KeyR, S => Code::KeyS, V => Code::KeyV, W => Code::KeyW,
-        X => Code::KeyX, Z => Code::KeyZ, Num0 => Code::Digit0, Num1 => Code::Digit1, M => Code::KeyM, Comma => Code::Comma, Plus => Code::Equal, Minus => Code::Minus,
-        ArrowUp => Code::ArrowUp, ArrowDown => Code::ArrowDown,
+        A => Code::KeyA, B => Code::KeyB, C => Code::KeyC, D => Code::KeyD, E => Code::KeyE, F => Code::KeyF, G => Code::KeyG,
+        H => Code::KeyH, I => Code::KeyI, J => Code::KeyJ, K => Code::KeyK, L => Code::KeyL, M => Code::KeyM, N => Code::KeyN,
+        O => Code::KeyO, P => Code::KeyP, Q => Code::KeyQ, R => Code::KeyR, S => Code::KeyS, T => Code::KeyT, U => Code::KeyU,
+        V => Code::KeyV, W => Code::KeyW, X => Code::KeyX, Y => Code::KeyY, Z => Code::KeyZ, Num0 => Code::Digit0, Num1 => Code::Digit1,
+        Num2 => Code::Digit2, Num3 => Code::Digit3, Num4 => Code::Digit4, Num5 => Code::Digit5, Num6 => Code::Digit6, Num7 => Code::Digit7,
+        Num8 => Code::Digit8, Num9 => Code::Digit9, F1 => Code::F1, F2 => Code::F2, F3 => Code::F3, F4 => Code::F4, F5 => Code::F5,
+        F6 => Code::F6, F7 => Code::F7, F8 => Code::F8, F9 => Code::F9, F10 => Code::F10, F11 => Code::F11, F12 => Code::F12,
+        F13 => Code::F13, F14 => Code::F14, F15 => Code::F15, F16 => Code::F16, F17 => Code::F17, F18 => Code::F18, F19 => Code::F19,
+        F20 => Code::F20, Comma => Code::Comma, Period => Code::Period, Slash => Code::Slash, Semicolon => Code::Semicolon,
+        Quote => Code::Quote, Backslash => Code::Backslash, OpenBracket => Code::BracketLeft, CloseBracket => Code::BracketRight,
+        Backtick => Code::Backquote, Plus | Equals => Code::Equal, Minus => Code::Minus, ArrowUp => Code::ArrowUp,
+        ArrowDown => Code::ArrowDown, ArrowLeft => Code::ArrowLeft, ArrowRight => Code::ArrowRight, Home => Code::Home, End => Code::End,
+        PageUp => Code::PageUp, PageDown => Code::PageDown, Delete => Code::Delete, Backspace => Code::Backspace, Insert => Code::Insert,
         _ => return None,
     };
     Some(Accelerator::new(m, code))

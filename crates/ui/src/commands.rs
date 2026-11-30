@@ -1,7 +1,11 @@
 //! Commandes, libellés, raccourcis et arbre des menus (partagé par le menu natif et la fenêtre).
 
+use crate::state::Tool;
 use egui::{Key, KeyboardShortcut, Modifiers};
-use storycraft_core::{Lang, Orientation, PER_PAGE, Ratio, tn, tr};
+use std::cell::{Cell, RefCell};
+use std::collections::{BTreeMap, HashMap};
+use storycraft_core::store::Guides;
+use storycraft_core::{Lang, Orientation, PER_PAGE, PageFormat, Ratio, Status, tn, tr};
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum Cmd {
@@ -14,6 +18,11 @@ pub enum Cmd {
     SaveAs,
     ToggleAutosave,
     ImportImage,
+    ImportImages,
+    ImportCsv,
+    ImportShots,
+    Versions,
+    SaveVersion,
     Export,
     Settings,
     Quit,
@@ -27,6 +36,7 @@ pub enum Cmd {
     Delete,
     SelectAll,
     Deselect,
+    Find,
     Group,
     Ungroup,
     ToFront,
@@ -55,6 +65,10 @@ pub enum Cmd {
     NewSequence,
     DissolveSequence,
     AutoNumber,
+    CopyShots,
+    PasteShots,
+    Status(Status),
+    PageFormat(PageFormat),
     Orientation(Orientation),
     Ratio(usize),
     CustomRatio,
@@ -69,11 +83,39 @@ pub enum Cmd {
     PrevPage,
     NextPage,
     ToggleSnap,
+    Guide(Guide),
+    ToggleGhost,
+    ToggleGrid,
     TogglePanels,
     ToggleShots,
+    Tool(Tool),
+    CheckUpdates,
     Shortcuts,
     Agents,
     About,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Guide {
+    Thirds,
+    Center,
+    Safe,
+    Vertical,
+}
+
+impl Guide {
+    pub const ALL: [Guide; 4] = [Guide::Thirds, Guide::Center, Guide::Safe, Guide::Vertical];
+    pub fn of(self, g: &mut Guides) -> &mut bool {
+        match self {
+            Guide::Thirds => &mut g.thirds,
+            Guide::Center => &mut g.center,
+            Guide::Safe => &mut g.safe,
+            Guide::Vertical => &mut g.vertical,
+        }
+    }
+    pub fn on(self, mut g: Guides) -> bool {
+        *self.of(&mut g)
+    }
 }
 
 pub enum Entry {
@@ -86,9 +128,75 @@ const CMD: Modifiers = Modifiers::COMMAND;
 const CMD_SHIFT: Modifiers = Modifiers { alt: false, ctrl: false, shift: true, mac_cmd: false, command: true };
 const CMD_ALT: Modifiers = Modifiers { alt: true, ctrl: false, shift: false, mac_cmd: false, command: true };
 
+thread_local! {
+    /// Raccourcis modifiés par l'utilisateur (fil de l'interface).
+    static CUSTOM: RefCell<HashMap<String, Option<KeyboardShortcut>>> = RefCell::default();
+    static REVISION: Cell<u64> = const { Cell::new(0) };
+}
+
+/// Nom stable d'une commande dans les réglages.
+pub fn id(cmd: &Cmd) -> String {
+    format!("{cmd:?}")
+}
+
+pub fn set_custom(list: &BTreeMap<String, String>) {
+    CUSTOM.with_borrow_mut(|c| *c = list.iter().map(|(k, v)| (k.clone(), read_shortcut(v))).collect());
+    REVISION.set(REVISION.get() + 1);
+}
+
+/// « Cmd+Shift+S ».
+pub fn write_shortcut(s: &KeyboardShortcut) -> String {
+    let m = s.modifiers;
+    format!("{}{}{}{}", if m.command { "Cmd+" } else { "" }, if m.alt { "Alt+" } else { "" }, if m.shift { "Shift+" } else { "" }, s.logical_key.name())
+}
+
+pub fn read_shortcut(t: &str) -> Option<KeyboardShortcut> {
+    let mut m = Modifiers::NONE;
+    let mut rest = t;
+    loop {
+        rest = if let Some(r) = rest.strip_prefix("Cmd+") {
+            m.command = true;
+            r
+        } else if let Some(r) = rest.strip_prefix("Alt+") {
+            m.alt = true;
+            r
+        } else if let Some(r) = rest.strip_prefix("Shift+") {
+            m.shift = true;
+            r
+        } else {
+            return Key::from_name(rest).map(|k| KeyboardShortcut::new(m, k));
+        };
+    }
+}
+
+/// Touches que l'interface garde pour elle.
+pub fn reserved(s: &KeyboardShortcut) -> bool {
+    use Key::*;
+    let plain = !s.modifiers.command && !s.modifiers.alt;
+    let k = s.logical_key;
+    plain && matches!(k, Escape | Enter | Tab | Space | Delete | Backspace | ArrowUp | ArrowDown | ArrowLeft | ArrowRight)
+        || s.modifiers.command && !s.modifiers.alt && (matches!(k, C | X) || k == V && !s.modifiers.shift)
+        || s.modifiers.command && matches!(k, Enter | Tab | Escape | Space)
+}
+
+/// Utilisable pendant la saisie d'un texte.
+pub fn works_while_typing(s: &KeyboardShortcut) -> bool {
+    s.modifiers.command || matches!(s.logical_key.name().strip_prefix('F'), Some(n) if n.parse::<u8>().is_ok())
+}
+
+/// Raccourci en vigueur.
+pub fn shortcut(cmd: &Cmd) -> Option<KeyboardShortcut> {
+    CUSTOM.with_borrow(|c| if c.is_empty() { None } else { c.get(&id(cmd)).copied() }).unwrap_or_else(|| default_shortcut(cmd))
+}
+
+/// Commande, autre que `but`, qui utilise ce raccourci.
+pub fn owner(s: &KeyboardShortcut, but: &Cmd) -> Option<Cmd> {
+    bindable().into_iter().find(|c| c != but && shortcut(c).as_ref() == Some(s))
+}
+
 /// Raccourcis de la suite. Les raccourcis de calque utilisent les flèches : les crochets sont
 /// inaccessibles avec ⌘ sur un clavier AZERTY.
-pub fn shortcut(cmd: &Cmd) -> Option<KeyboardShortcut> {
+pub fn default_shortcut(cmd: &Cmd) -> Option<KeyboardShortcut> {
     let (m, k) = match cmd {
         Cmd::New => (CMD, Key::N),
         Cmd::Open => (CMD, Key::O),
@@ -129,13 +237,24 @@ pub fn shortcut(cmd: &Cmd) -> Option<KeyboardShortcut> {
         Cmd::Zoom100 => (CMD, Key::Num1),
         Cmd::PrevPage => (CMD_ALT, Key::ArrowUp),
         Cmd::NextPage => (CMD_ALT, Key::ArrowDown),
+        Cmd::Find => (CMD, Key::F),
+        Cmd::CopyShots => (CMD, Key::K),
+        Cmd::PasteShots => (CMD_SHIFT, Key::K),
+        Cmd::ImportImages => (CMD_ALT, Key::I),
+        Cmd::ToggleGrid => (CMD_ALT, Key::G),
+        Cmd::ToggleGhost => (CMD_ALT, Key::F),
+        Cmd::Guide(Guide::Thirds) => (CMD_ALT, Key::T),
+        Cmd::Tool(t) => (Modifiers::NONE, t.key()),
         _ => return None,
     };
     Some(KeyboardShortcut::new(m, k))
 }
 
 pub fn shortcut_text(cmd: &Cmd) -> String {
-    let Some(s) = shortcut(cmd) else { return String::new() };
+    shortcut(cmd).map(|s| keys_text(&s)).unwrap_or_default()
+}
+
+pub fn keys_text(s: &KeyboardShortcut) -> String {
     let mac = cfg!(target_os = "macos");
     let m = s.modifiers;
     let key = match s.logical_key {
@@ -144,6 +263,7 @@ pub fn shortcut_text(cmd: &Cmd) -> String {
         Key::Plus => "+",
         Key::Minus => "-",
         Key::Comma => ",",
+        Key::Backslash => "\\",
         k => k.name(),
     };
     if mac {
@@ -153,12 +273,30 @@ pub fn shortcut_text(cmd: &Cmd) -> String {
     }
 }
 
-/// Toutes les commandes à raccourci, pour le clavier et l'aide.
+/// Toutes les commandes auxquelles on peut donner un raccourci.
+pub fn bindable() -> Vec<Cmd> {
+    let mut v: Vec<Cmd> = Tool::ALL.into_iter().map(Cmd::Tool).collect();
+    v.extend(WITH_SHORTCUT.iter().cloned());
+    v.extend(ALIGN);
+    v.extend([Cmd::Distribute(true), Cmd::Distribute(false)]);
+    v.extend(Status::ALL.map(Cmd::Status));
+    v.extend(Guide::ALL.into_iter().skip(1).map(Cmd::Guide));
+    v.extend(PageFormat::ALL.map(Cmd::PageFormat));
+    v.extend([
+        Cmd::ImportCsv, Cmd::ImportShots, Cmd::Versions, Cmd::SaveVersion, Cmd::ToggleAutosave, Cmd::Crop, Cmd::FillFrame, Cmd::FitFrame,
+        Cmd::DeleteShot, Cmd::ShotUp, Cmd::ShotDown, Cmd::SelectAllShots, Cmd::DissolveSequence, Cmd::AutoNumber, Cmd::Fields, Cmd::SaveTemplate,
+        Cmd::TogglePanels, Cmd::ToggleShots, Cmd::Shortcuts, Cmd::Agents,
+    ]);
+    v
+}
+
+/// Toutes les commandes à raccourci d'origine.
 pub const WITH_SHORTCUT: &[Cmd] = &[
     Cmd::New, Cmd::Open, Cmd::Close, Cmd::SaveAs, Cmd::Save, Cmd::ImportImage, Cmd::Export, Cmd::Settings, Cmd::Quit, Cmd::Redo, Cmd::Undo,
     Cmd::PasteInPlace, Cmd::Duplicate, Cmd::Deselect, Cmd::SelectAll, Cmd::Ungroup, Cmd::Group, Cmd::PrevPage, Cmd::NextPage,
     Cmd::ToFront, Cmd::Forward, Cmd::ToBack, Cmd::Backward, Cmd::FlipH, Cmd::FlipV, Cmd::RotateMinus90, Cmd::Rotate90,
-    Cmd::SavePreset, Cmd::AddShot, Cmd::DuplicateShot, Cmd::NewSequence, Cmd::ToggleSnap, Cmd::ZoomIn, Cmd::ZoomOut, Cmd::ZoomFit, Cmd::Zoom100,
+    Cmd::SavePreset, Cmd::AddShot, Cmd::DuplicateShot, Cmd::NewSequence, Cmd::CopyShots, Cmd::PasteShots, Cmd::ImportImages, Cmd::Find,
+    Cmd::ToggleGrid, Cmd::ToggleGhost, Cmd::Guide(Guide::Thirds), Cmd::ToggleSnap, Cmd::ZoomIn, Cmd::ZoomOut, Cmd::ZoomFit, Cmd::Zoom100,
 ];
 
 pub fn label(cmd: &Cmd) -> &'static str {
@@ -172,6 +310,24 @@ pub fn label(cmd: &Cmd) -> &'static str {
         Cmd::SaveAs => tr("Enregistrer sous…"),
         Cmd::ToggleAutosave => tr("Enregistrement automatique"),
         Cmd::ImportImage => tr("Importer une image…"),
+        Cmd::ImportImages => tr("Plusieurs images, une par plan…"),
+        Cmd::ImportCsv => tr("Découpage technique (CSV)…"),
+        Cmd::ImportShots => tr("Plans d'un autre projet…"),
+        Cmd::Versions => tr("Historique des versions…"),
+        Cmd::SaveVersion => tr("Garder une version maintenant"),
+        Cmd::Find => tr("Rechercher et remplacer…"),
+        Cmd::CopyShots => tr("Copier les plans"),
+        Cmd::PasteShots => tr("Coller les plans"),
+        Cmd::Status(s) => s.label(storycraft_core::i18n::ui()),
+        Cmd::PageFormat(f) => f.label(),
+        Cmd::Guide(Guide::Thirds) => tr("Tiers"),
+        Cmd::Guide(Guide::Center) => tr("Centre"),
+        Cmd::Guide(Guide::Safe) => tr("Zones sûres (action et titre)"),
+        Cmd::Guide(Guide::Vertical) => tr("Zone sûre 9:16 (réseaux sociaux)"),
+        Cmd::ToggleGhost => tr("Calque fantôme du plan précédent"),
+        Cmd::ToggleGrid => tr("Vue grille"),
+        Cmd::Tool(t) => t.info().0,
+        Cmd::CheckUpdates => tr("Rechercher les mises à jour…"),
         Cmd::Export => tr("Exporter…"),
         Cmd::Settings => tr("Paramètres…"),
         Cmd::Quit => tr("Quitter StoryCraft"),
@@ -234,7 +390,7 @@ pub fn label(cmd: &Cmd) -> &'static str {
         Cmd::ToggleSnap => tr("Magnétisme"),
         Cmd::TogglePanels => tr("Panneaux"),
         Cmd::ToggleShots => tr("Liste des plans"),
-        Cmd::Shortcuts => tr("Raccourcis clavier"),
+        Cmd::Shortcuts => tr("Raccourcis clavier…"),
         Cmd::Agents => tr("Agents IA…"),
         Cmd::About => tr("À propos de StoryCraft"),
     }
@@ -254,6 +410,14 @@ pub struct MenuState {
     pub shots: bool,
     pub snap: bool,
     pub lang: Lang,
+    pub page: PageFormat,
+    /// Statut commun aux plans sélectionnés.
+    pub status: Option<Status>,
+    pub guides: Guides,
+    pub ghost: bool,
+    pub grid: bool,
+    /// Change avec les raccourcis.
+    pub keys: u64,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -278,6 +442,10 @@ pub const ALIGN: [Cmd; 6] = [
 
 pub fn cases(n: u8) -> String {
     tn!(n as usize, "{n} case", "{n} cases")
+}
+
+pub fn revision() -> u64 {
+    REVISION.get()
 }
 
 pub fn menus(st: &MenuState) -> Vec<(Top, &'static str, Vec<Entry>)> {
@@ -315,6 +483,10 @@ pub fn menus(st: &MenuState) -> Vec<(Top, &'static str, Vec<Entry>)> {
                 chk(Cmd::ToggleAutosave, st.autosave),
                 Sep,
                 i(Cmd::ImportImage),
+                Entry::Sub(tr("Importer").into(), vec![i(Cmd::ImportImages), i(Cmd::ImportCsv), i(Cmd::ImportShots)]),
+                Sep,
+                i(Cmd::Versions),
+                i(Cmd::SaveVersion),
                 Sep,
                 i(Cmd::Export),
             ],
@@ -335,6 +507,8 @@ pub fn menus(st: &MenuState) -> Vec<(Top, &'static str, Vec<Entry>)> {
                 Sep,
                 i(Cmd::SelectAll),
                 i(Cmd::Deselect),
+                Sep,
+                i(Cmd::Find),
             ],
         ),
         (
@@ -373,8 +547,13 @@ pub fn menus(st: &MenuState) -> Vec<(Top, &'static str, Vec<Entry>)> {
                 i(Cmd::DuplicateShot),
                 i(Cmd::DeleteShot),
                 Sep,
+                i(Cmd::CopyShots),
+                i(Cmd::PasteShots),
+                Sep,
                 i(Cmd::ShotUp),
                 i(Cmd::ShotDown),
+                Sep,
+                Entry::Sub(tr("Statut").into(), Status::ALL.into_iter().map(|s| chk(Cmd::Status(s), st.status == Some(s))).collect()),
                 Sep,
                 i(Cmd::SelectAllShots),
                 i(Cmd::NewSequence),
@@ -387,6 +566,7 @@ pub fn menus(st: &MenuState) -> Vec<(Top, &'static str, Vec<Entry>)> {
             Top::Page,
             tr("Page"),
             vec![
+                Entry::Sub(tr("Format de page").into(), PageFormat::ALL.into_iter().map(|f| chk(Cmd::PageFormat(f), st.page == f)).collect()),
                 chk(Cmd::Orientation(Orientation::Portrait), st.orientation == Orientation::Portrait),
                 chk(Cmd::Orientation(Orientation::Landscape), st.orientation == Orientation::Landscape),
                 Sep,
@@ -409,12 +589,16 @@ pub fn menus(st: &MenuState) -> Vec<(Top, &'static str, Vec<Entry>)> {
                 i(Cmd::PrevPage),
                 i(Cmd::NextPage),
                 Sep,
+                chk(Cmd::ToggleGrid, st.grid),
+                Sep,
+                Entry::Sub(tr("Repères de composition").into(), Guide::ALL.into_iter().map(|g| chk(Cmd::Guide(g), g.on(st.guides))).collect()),
+                chk(Cmd::ToggleGhost, st.ghost),
                 chk(Cmd::ToggleSnap, st.snap),
                 Sep,
                 chk(Cmd::ToggleShots, st.shots),
                 chk(Cmd::TogglePanels, st.panels),
             ],
         ),
-        (Top::Help, tr("Aide"), vec![i(Cmd::Agents), Sep, i(Cmd::Shortcuts), i(Cmd::About)]),
+        (Top::Help, tr("Aide"), vec![i(Cmd::Agents), Sep, i(Cmd::Shortcuts), i(Cmd::CheckUpdates), i(Cmd::About)]),
     ]
 }

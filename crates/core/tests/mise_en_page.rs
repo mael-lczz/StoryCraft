@@ -1,6 +1,6 @@
 //! La mise en page tient dans toutes les combinaisons, quel que soit le texte.
 
-use kurbo::Rect;
+use kurbo::{Point, Rect};
 use storycraft_core::fonts::{self, FontId};
 use storycraft_core::layout::{MIN_FIT, MIN_FONT, page_size};
 use storycraft_core::page::{Page, Slot, build};
@@ -48,7 +48,7 @@ fn each(mut f: impl FnMut(&str, &str, Setup)) {
             for per_page in PER_PAGE {
                 for (set, fields) in field_sets() {
                     let name = format!("{orientation:?} {} x{per_page} {set}", ratio.label());
-                    f(&name, set, Setup { orientation, ratio, per_page, fields });
+                    f(&name, set, Setup { page: PageFormat::A4, orientation, ratio, per_page, fields });
                 }
             }
         }
@@ -134,7 +134,7 @@ fn toutes_les_combinaisons_vides() {
     let mut n = 0;
     each(|name, set, setup| {
         let l = layout(&setup);
-        assert_eq!((l.page_w, l.page_h), page_size(setup.orientation));
+        assert_eq!((l.page_w, l.page_h), page_size(setup.page, setup.orientation));
         assert_eq!(l.cells.len(), setup.per_page as usize, "{name}");
         assert!(l.font >= MIN_FONT, "{name} : corps {}", l.font);
         if set != "seize" {
@@ -266,7 +266,7 @@ fn reglages_aberrants_sans_panique() {
     for per_page in [0, 3, 5, 7, 12, 40, 255] {
         for ratio in [Ratio { w: 0.0, h: 0.0 }, Ratio { w: f64::NAN, h: 1.0 }, Ratio { w: 1000.0, h: 1.0 }, Ratio { w: 1.0, h: 1000.0 }] {
             for (_, fields) in field_sets() {
-                let s = Setup { per_page, ratio, fields, orientation: Orientation::Landscape };
+                let s = Setup { page: PageFormat::A4, per_page, ratio, fields, orientation: Orientation::Landscape };
                 let l = layout(&s);
                 let p = project(s, |_, _| "x".into());
                 for i in 0..p.page_count() {
@@ -323,4 +323,106 @@ fn points_de_suspension() {
     let start = std::time::Instant::now();
     fonts::ellipsize(FontId::Regular, 10.0, &"é".repeat(200_000), 300.0);
     assert!(start.elapsed().as_secs() < 2);
+}
+
+/// Chaque format de page : cases dans la page, image et champs lisibles, rien qui se chevauche.
+#[test]
+fn formats_de_page() {
+    for page in PageFormat::ALL {
+        for orientation in [Orientation::Portrait, Orientation::Landscape] {
+            for per_page in PER_PAGE {
+                for ratio in Ratio::PRESETS {
+                    let setup = Setup { page, orientation, per_page, ratio, ..Default::default() };
+                    let l = layout(&setup);
+                    let name = format!("{page:?} {orientation:?} {per_page} {}", ratio.label());
+                    assert_eq!((l.page_w, l.page_h), page_size(page, orientation), "{name}");
+                    assert_eq!(l.page_w > l.page_h, orientation == Orientation::Landscape, "{name}");
+                    assert!(l.font >= MIN_FONT, "{name}");
+                    let area = Rect::new(0.0, 0.0, l.page_w, l.page_h);
+                    for c in &l.cells {
+                        assert!(area.contains_rect(*c), "{name}");
+                        for r in [l.frame, l.tech, l.below] {
+                            assert!(c.inflate(0.01, 0.01).contains_rect(r + c.origin().to_vec2()), "{name} {r:?}");
+                        }
+                    }
+                    // L'A4 avec tous les champs tient partout ; une page de même taille ou plus grande aussi.
+                    if page == PageFormat::A3 {
+                        assert_eq!(l.dropped, (0, 0), "{name}");
+                    }
+                }
+            }
+        }
+    }
+    let (a4, a3) = (page_size(PageFormat::A4, Orientation::Portrait), page_size(PageFormat::A3, Orientation::Landscape));
+    assert!((a3.0 - 2.0 * a4.0).abs() < 0.01 && (a3.1 - a4.1).abs() < 0.01);
+    for t in store::builtin_templates_in(Lang::FR) {
+        for page in PageFormat::ALL {
+            let l = layout(&Setup { page, ..t.setup.clone() });
+            assert_eq!(l.dropped, (0, 0), "{} {page:?}", t.name);
+        }
+    }
+}
+
+/// Couverture, logo, champs techniques masqués ; les pages du projet ne changent pas.
+#[test]
+fn presentation() {
+    use page::{Presentation, presentation};
+    for format in PageFormat::ALL {
+        let mut p = Project::create(Setup { page: format, ..Default::default() }, Lang::EN, 5);
+        p.title = "Un titre très long ".repeat(12);
+        p.cover.subtitle = "Film publicitaire".into();
+        p.cover.credits = "Client : X\n\nRéalisation : Y".into();
+        p.shots[0].duree = "3".into();
+        p.shots[0].set_value("valeur", "VALEUR-CACHEE".into());
+        let mut a = Assets::default();
+        let mut img = std::io::Cursor::new(Vec::new());
+        image::RgbImage::from_pixel(40, 20, image::Rgb([200, 0, 0])).write_to(&mut img, image::ImageFormat::Png).unwrap();
+        p.cover.logo = Some(a.import(&img.into_inner()).unwrap());
+        let before = p.clone();
+        let all = presentation(&p, &a, &[0, 1, 2], &Presentation::default());
+        assert_eq!(all.len(), 4);
+        let has = |s: &scene::Scene, t: &str| s.ops.iter().any(|o| matches!(o, scene::Op::Text { text, .. } if text.contains(t)));
+        let images = |s: &scene::Scene| s.ops.iter().filter(|o| matches!(o, scene::Op::Image { .. })).count();
+        assert!(has(&all[0], "Film publicitaire") && has(&all[0], "Réalisation") && has(&all[0], "5 shots"));
+        assert_eq!(all.iter().map(images).collect::<Vec<_>>(), [1, 1, 1, 1]);
+        assert!(!has(&all[1], "VALEUR-CACHEE"));
+        for o in &all[0].ops {
+            if let scene::Op::Text { m, .. } = o {
+                let c = m.as_coeffs();
+                assert!(c[4] >= 0.0 && c[5] > 0.0 && c[5] < all[0].h, "{format:?}");
+            }
+        }
+        let plain = presentation(&p, &a, &[1], &Presentation { cover: false, logo: false, hide_technical: false });
+        assert_eq!((plain.len(), images(&plain[0])), (1, 0));
+        assert_eq!(p, before);
+        assert!(page::export_presentation(&p, &a, &[0], &Presentation::default()).unwrap().starts_with(b"%PDF"));
+    }
+}
+
+/// Un objet estompé l'est d'un bloc, et l'aperçu garde les découpes.
+#[test]
+fn opacite_d_un_bloc() {
+    let mut p = Project::default();
+    let sq = |x: f64, c: Rgba| Node::path("C", rect_path(Rect::new(x, 200.0, x + 400.0, 600.0)), Style { stroke: None, fill: Some(c), ..Default::default() });
+    let mut g = Node::group("G", vec![sq(200.0, Rgba::rgb(0, 0, 0)), sq(400.0, Rgba::rgb(0, 0, 255))]);
+    g.opacity = 0.5;
+    let mut solo = sq(1000.0, Rgba::rgb(255, 0, 0));
+    solo.opacity = 0.2;
+    p.shots[0].items = vec![g, solo];
+    let a = Assets::default();
+    let at = |p: &Project, x: f64| export::color_at(p, &a, 0, Point::new(x, 400.0)).unwrap().0;
+    let near = |a: [u8; 4], b: [u8; 3]| a.iter().zip(b).all(|(x, y)| x.abs_diff(y) <= 2);
+    assert!(near(at(&p, 300.0), [127, 127, 127]), "{:?}", at(&p, 300.0));
+    // Là où les deux carrés se recouvrent, celui du dessous ne transparaît pas.
+    assert!(near(at(&p, 500.0), [127, 127, 255]), "{:?}", at(&p, 500.0));
+    assert!(near(at(&p, 700.0), [127, 127, 255]));
+    assert!(near(at(&p, 1100.0), [255, 204, 204]), "{:?}", at(&p, 1100.0));
+    p.shots[0].items[0].opacity = 0.0;
+    assert!(near(at(&p, 500.0), [255, 255, 255]));
+    // Fond et trait d'un même objet : le fond ne se voit pas sous le trait.
+    let mut both = Node::path("B", rect_path(Rect::new(200.0, 200.0, 800.0, 600.0)), Style { stroke: Some(Rgba::rgb(0, 0, 0)), fill: Some(Rgba::rgb(255, 0, 0)), width: 100.0, ..Default::default() });
+    both.opacity = 0.5;
+    p.shots[0].items = vec![both];
+    assert!(near(at(&p, 230.0), [127, 127, 127]) && near(at(&p, 500.0), [255, 127, 127]));
+    assert!(page::export_pdf(&p, &a).is_ok());
 }

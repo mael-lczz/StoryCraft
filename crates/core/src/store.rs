@@ -10,7 +10,7 @@ use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::io::{Cursor, Read, Write};
 use std::path::{Path, PathBuf};
-use std::time::SystemTime;
+use std::time::{Duration, SystemTime};
 
 pub const EXT: &str = "storycraft";
 const MANIFEST: &str = "project.json";
@@ -44,6 +44,7 @@ pub fn encode(p: &Project, assets: &Assets) -> Result<Vec<u8>, String> {
 fn finite(p: &Project) -> Option<Project> {
     fn ok(n: &Node) -> bool {
         n.rot.is_finite()
+            && n.opacity.is_finite()
             && match &n.kind {
                 Kind::Path { paths, style } => {
                     style.width.is_finite()
@@ -61,7 +62,7 @@ fn finite(p: &Project) -> Option<Project> {
         nodes.retain_mut(|n| {
             if let Kind::Group { children } = &mut n.kind {
                 prune(children);
-                return n.rot.is_finite() && !children.is_empty();
+                return n.rot.is_finite() && n.opacity.is_finite() && !children.is_empty();
             }
             ok(n)
         });
@@ -115,10 +116,13 @@ fn sanitize(p: &mut Project) {
     }
     p.format = FORMAT_VERSION;
     let mut max = p.sequences.iter().map(|s| s.id).max().unwrap_or(0);
-    for s in &p.shots {
+    for s in &mut p.shots {
         max = max.max(s.id);
-        for n in &s.items {
-            n.walk(&mut |n| max = max.max(n.id));
+        for n in &mut s.items {
+            n.walk_mut(&mut |n| {
+                max = max.max(n.id);
+                n.opacity = n.opacity.clamp(0.0, 1.0);
+            });
         }
     }
     p.next_id = p.next_id.max(max + 1);
@@ -173,6 +177,27 @@ fn write_json<T: Serialize>(path: &Path, v: &T) -> Result<(), String> {
     write_atomic(path, &serde_json::to_vec_pretty(v).map_err(|e| e.to_string())?)
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Theme {
+    #[default]
+    Dark,
+    Light,
+    System,
+}
+
+/// Repères de composition, dessinés par l'interface seulement.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Guides {
+    pub thirds: bool,
+    pub center: bool,
+    /// Zones sûres action et titre.
+    pub safe: bool,
+    /// Cadre 9:16 et sa zone sûre.
+    pub vertical: bool,
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Settings {
@@ -195,6 +220,25 @@ pub struct Settings {
     pub text_size: f64,
     /// Suggestions des champs d'origine des nouveaux projets, par langue puis par champ.
     pub suggestions: BTreeMap<String, BTreeMap<String, Vec<String>>>,
+    pub theme: Theme,
+    /// Dossiers proposés ; `None` : le dernier utilisé.
+    pub save_dir: Option<PathBuf>,
+    pub export_dir: Option<PathBuf>,
+    /// Délai de la sauvegarde automatique, en secondes.
+    pub autosave_delay: u32,
+    /// Copie de récupération des projets jamais enregistrés.
+    pub recovery: bool,
+    /// Raccourcis modifiés, par commande ; vide : aucun raccourci.
+    pub shortcuts: BTreeMap<String, String>,
+    pub guides: Guides,
+    /// Calque fantôme du plan précédent.
+    pub ghost: bool,
+    pub ghost_opacity: f64,
+    /// Nombre de versions gardées par projet ; 0 : aucune.
+    pub versions: usize,
+    pub check_updates: bool,
+    /// Dernière vérification, en secondes depuis 1970.
+    pub last_check: u64,
 }
 
 impl Default for Settings {
@@ -212,6 +256,18 @@ impl Default for Settings {
             style: Style::default(),
             text_size: 60.0,
             suggestions: BTreeMap::new(),
+            theme: Theme::Dark,
+            save_dir: None,
+            export_dir: None,
+            autosave_delay: 4,
+            recovery: true,
+            shortcuts: BTreeMap::new(),
+            guides: Guides::default(),
+            ghost: false,
+            ghost_opacity: 0.25,
+            versions: 40,
+            check_updates: false,
+            last_check: 0,
         }
     }
 }
@@ -287,6 +343,10 @@ impl Template {
     pub fn builtin(&self) -> bool {
         !self.id.starts_with("user:")
     }
+    /// Modèle par usage : pub, clip, interview…
+    pub fn by_use(&self) -> bool {
+        self.id.starts_with("use-")
+    }
 }
 
 pub fn templates_dir() -> PathBuf {
@@ -315,6 +375,15 @@ pub fn builtin_templates_in(lang: Lang) -> Vec<Template> {
         s
     };
     let t = |id: &str, name: &str, setup| Template { name: name.into(), setup, lang: Lang::FR, id: id.into() };
+    // Champs d'un modèle par usage : ceux cités, dans cet ordre, puis les autres, masqués.
+    let pick = |mut s: Setup, keep: &[&str]| {
+        let mut all: Vec<FieldDef> = std::mem::take(&mut s.fields).into_iter().chain(extra_fields().into_iter().filter(|f| keep.contains(&f.id.as_str()))).collect();
+        for f in &mut all {
+            f.visible = keep.contains(&f.id.as_str());
+        }
+        all.sort_by_key(|f| keep.iter().position(|k| *k == f.id).unwrap_or(keep.len()));
+        Setup { fields: all, ..s }
+    };
     // À 6 cases, les champs essentiels seulement : l'image reste grande.
     let six = ["action", "texte", "voix", "sfx", "valeur", "mouvement"];
     let vertical = Ratio::PRESETS[1];
@@ -336,6 +405,33 @@ pub fn builtin_templates_in(lang: Lang) -> Vec<Template> {
             lang.tr("4 cases 2.39:1, page\u{a0}paysage"),
             Setup { ratio: Ratio::PRESETS[5], per_page: 4, orientation: Orientation::Landscape, ..d() },
         ),
+        t(
+            "use-ad",
+            lang.tr("Publicité"),
+            pick(
+                Setup { orientation: Orientation::Landscape, per_page: 4, ..d() },
+                &["action", "accroche", "texte", "voix", "musique", "sfx", "valeur", "mouvement", "transition"],
+            ),
+        ),
+        t(
+            "use-clip",
+            lang.tr("Clip musical"),
+            pick(Setup { orientation: Orientation::Landscape, per_page: 9, ..d() }, &["action", "paroles", "valeur", "mouvement", "transition"]),
+        ),
+        t(
+            "use-vertical",
+            lang.tr("Vertical réseaux sociaux"),
+            pick(Setup { ratio: vertical, orientation: Orientation::Landscape, per_page: 4, ..d() }, &["accroche", "action", "texte", "voix", "appel", "valeur"]),
+        ),
+        t(
+            "use-short",
+            lang.tr("Court métrage"),
+            pick(
+                Setup { ratio: Ratio::PRESETS[5], orientation: Orientation::Landscape, per_page: 4, ..d() },
+                &["action", "dialogue", "sfx", "lieu", "valeur", "hauteur", "mouvement", "focale", "raccord", "transition"],
+            ),
+        ),
+        t("use-interview", lang.tr("Interview"), pick(Setup { per_page: 4, ..d() }, &["question", "reponse", "texte", "lieu", "valeur", "hauteur", "focale"])),
     ]
 }
 
@@ -410,4 +506,119 @@ pub fn recoveries() -> Vec<PathBuf> {
         .collect();
     v.sort();
     v.into_iter().rev().map(|x| x.1).collect()
+}
+
+// --- Historique de versions ----------------------------------------------------------------------
+
+/// Écart minimal entre deux versions, à la sauvegarde automatique et à l'enregistrement.
+pub const VERSION_GAP_AUTO: Duration = Duration::from_secs(600);
+pub const VERSION_GAP_SAVE: Duration = Duration::from_secs(60);
+
+pub fn versions_dir() -> PathBuf {
+    data_dir().join("versions")
+}
+
+/// Dossier des versions du projet enregistré dans `path`.
+fn version_dir(path: &Path) -> PathBuf {
+    let path = std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+    // FNV-1a : le même d'une version de l'app à l'autre.
+    let hash = path.to_string_lossy().bytes().fold(0xcbf29ce484222325u64, |h, b| (h ^ b as u64).wrapping_mul(0x100000001b3));
+    versions_dir().join(format!("{hash:016x}"))
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Version {
+    pub file: PathBuf,
+    pub when: SystemTime,
+}
+
+/// Versions du projet enregistré dans `path`, de la plus récente à la plus ancienne.
+pub fn versions(path: &Path) -> Vec<Version> {
+    let mut v: Vec<Version> = std::fs::read_dir(version_dir(path))
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter_map(|e| {
+            let file = e.path();
+            let ms: u64 = file.file_name()?.to_str()?.strip_suffix(&format!(".{EXT}"))?.parse().ok()?;
+            Some(Version { file, when: SystemTime::UNIX_EPOCH + Duration::from_millis(ms) })
+        })
+        .collect();
+    v.sort_by_key(|x| std::cmp::Reverse(x.when));
+    v
+}
+
+/// Garde une version du projet, si la dernière a plus de `gap` et diffère. Les images, communes à toutes les
+/// versions, ne sont écrites qu'une fois.
+pub fn keep_version(path: &Path, p: &Project, assets: &Assets, gap: Duration, max: usize) -> Result<bool, String> {
+    if max == 0 {
+        return Ok(false);
+    }
+    let list = versions(path);
+    let now = SystemTime::now();
+    if list.first().is_some_and(|v| now.duration_since(v.when).unwrap_or_default() < gap) {
+        return Ok(false);
+    }
+    let data = encode(p, &Assets::default())?;
+    if list.first().is_some_and(|v| std::fs::read(&v.file).is_ok_and(|d| d == data)) {
+        return Ok(false);
+    }
+    let dir = version_dir(path);
+    for key in p.used_assets() {
+        if let Some(a) = assets.get(&key) {
+            let f = dir.join("images").join(format!("{key}.{}", a.ext()));
+            if !f.exists() {
+                write_atomic(&f, &a.bytes)?;
+            }
+        }
+    }
+    let mut ms = now.duration_since(SystemTime::UNIX_EPOCH).unwrap_or_default().as_millis();
+    while dir.join(format!("{ms}.{EXT}")).exists() {
+        ms += 1;
+    }
+    write_atomic(&dir.join(format!("{ms}.{EXT}")), &data)?;
+    prune_versions(path, max);
+    Ok(true)
+}
+
+/// Retire les versions en trop : celles dont les voisines sont les plus proches dans le temps. La plus
+/// ancienne et les plus récentes restent.
+fn prune_versions(path: &Path, max: usize) {
+    let mut list = versions(path);
+    if list.len() <= max {
+        return;
+    }
+    while list.len() > max {
+        let recent = (max / 2).min(8);
+        let i = (recent.max(1)..list.len() - 1)
+            .min_by_key(|i| list[i - 1].when.duration_since(list[i + 1].when).unwrap_or_default())
+            .unwrap_or(list.len() - 1);
+        let _ = std::fs::remove_file(list.remove(i).file);
+    }
+    // Images qu'aucune version n'utilise plus.
+    let used: std::collections::HashSet<String> = list.iter().filter_map(|v| load(&v.file).ok()).flat_map(|x| x.0.used_assets()).collect();
+    for e in std::fs::read_dir(version_dir(path).join("images")).into_iter().flatten().flatten() {
+        let f = e.path();
+        if f.file_stem().is_none_or(|s| !used.contains(s.to_string_lossy().as_ref())) {
+            let _ = std::fs::remove_file(f);
+        }
+    }
+}
+
+pub fn load_version(file: &Path) -> Result<(Project, Assets), String> {
+    let (p, mut assets) = load(file)?;
+    let dir = file.with_file_name("images");
+    for key in p.used_assets() {
+        for ext in ["png", "jpg"] {
+            if let Ok(b) = std::fs::read(dir.join(format!("{key}.{ext}"))) {
+                assets.restore(&key, b)?;
+            }
+        }
+    }
+    Ok((p, assets))
+}
+
+/// Oublie toutes les versions du projet enregistré dans `path`.
+pub fn clear_versions(path: &Path) {
+    let _ = std::fs::remove_dir_all(version_dir(path));
 }

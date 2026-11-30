@@ -40,6 +40,14 @@ pub fn shot_scene(p: &Project, assets: &Assets, i: usize) -> Scene {
     s
 }
 
+/// Couleur du dessin en un point de la case.
+pub fn color_at(p: &Project, assets: &Assets, i: usize, at: kurbo::Point) -> Option<Rgba> {
+    let mut pix = tiny_skia::Pixmap::new(1, 1)?;
+    raster::render(&shot_scene(p, assets, i), assets, Affine::translate((0.5 - at.x, 0.5 - at.y)), &mut pix);
+    let c = pix.pixels()[0].demultiply();
+    Some(Rgba::rgb(c.red(), c.green(), c.blue()))
+}
+
 /// Image d'un plan de `width` pixels de large, ramenée à `MAX_PX` au plus.
 pub fn shot_image(p: &Project, assets: &Assets, i: usize, width: f64, kind: ImageKind) -> Result<Vec<u8>, String> {
     let s = shot_scene(p, assets, i);
@@ -99,6 +107,7 @@ pub fn csv(p: &Project, sep: char) -> Vec<u8> {
     let cell = |s: &str| if s.contains([sep, '"', '\n', '\r']) { format!("\"{}\"", s.replace('"', "\"\"")) } else { s.to_string() };
     let mut head: Vec<String> = [l.tr("Séquence"), l.tr("Nom de la séquence"), l.tr("Plan"), l.tr("Durée"), l.tr("Secondes")].map(String::from).to_vec();
     head.extend(p.setup.fields.iter().map(|f| f.label.clone()));
+    head.push(l.tr("Statut").into());
     let mut out = String::from("\u{feff}");
     let mut row = |cells: Vec<String>| {
         let line: Vec<String> = cells.iter().map(|c| cell(c)).collect();
@@ -117,6 +126,7 @@ pub fn csv(p: &Project, sep: char) -> Vec<u8> {
             secs,
         ];
         v.extend(p.setup.fields.iter().map(|f| s.value(&f.id).to_string()));
+        v.push(s.status.label(l).into());
         row(v);
     }
     out.into_bytes()

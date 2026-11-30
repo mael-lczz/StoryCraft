@@ -60,6 +60,11 @@ impl Assets {
         self.0.get(key)
     }
 
+    /// Les images citées, partagées avec l'original.
+    pub fn subset(&self, keys: &[String]) -> Assets {
+        Assets(keys.iter().filter_map(|k| Some((k.clone(), self.0.get(k)?.clone()))).collect())
+    }
+
     /// Importe une image (PNG, JPEG, WebP, GIF, BMP, TIFF) et renvoie sa clé.
     pub fn import(&mut self, data: &[u8]) -> Result<String, String> {
         let err = |e: &dyn std::fmt::Display| crate::tf!("Image illisible : {e}", e = e);

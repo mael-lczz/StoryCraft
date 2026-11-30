@@ -33,12 +33,12 @@ pub fn lang_combo(ui: &mut Ui, id: &str, current: Lang) -> Option<Lang> {
 }
 
 fn card() -> Frame {
-    Frame::new().fill(theme::PANEL).inner_margin(Margin::symmetric(10, 6))
+    Frame::new().fill(theme::panel()).inner_margin(Margin::symmetric(10, 6))
 }
 
 impl StoryApp {
     pub fn right_dock(&mut self, ui: &mut Ui) {
-        Panel::right("dock").default_size(306.0).size_range(280.0..=460.0).resizable(true).frame(Frame::new().fill(theme::BORDER)).show(ui, |ui| {
+        Panel::right("dock").default_size(306.0).size_range(280.0..=460.0).resizable(true).frame(Frame::new().fill(theme::border())).show(ui, |ui| {
             let h = ui.available_height();
             Panel::top("dock-upper").default_size(h * 0.5).size_range(150.0..=(h - 140.0).max(160.0)).resizable(true).frame(card()).show(ui, |ui| {
                 let mut tab = self.tab;
@@ -168,7 +168,7 @@ impl StoryApp {
         let (mut x, mut y) = (b.x0, b.y0);
         let (mut w, mut h) = (o.rect.width(), o.rect.height());
         let field = |ui: &mut Ui, label: &str, v: &mut f64, min: f64| {
-            ui.label(RichText::new(label).color(theme::FAINT));
+            ui.label(RichText::new(label).color(theme::faint()));
             // Sans quoi l'affichage seul étirerait une ligne presque plate jusqu'au minimum.
             let field = DragValue::new(v).speed(2.0).max_decimals(0).range(min..=20000.0).clamp_existing_to_range(false);
             ui.add_sized(vec2(78.0, 22.0), field).changed()
@@ -197,7 +197,7 @@ impl StoryApp {
             self.transform_selection("prop:size", o.scale_about(0.0, 0.0, sx, sy), RotChange::Keep);
         }
         ui.horizontal(|ui| {
-            ui.label(RichText::new(tr("Angle")).color(theme::FAINT));
+            ui.label(RichText::new(tr("Angle")).color(theme::faint()));
             let mut deg = o.rot.to_degrees();
             if ui.add_sized(vec2(70.0, 22.0), DragValue::new(&mut deg).speed(1.0).suffix("°").max_decimals(1)).changed() {
                 let d = deg.to_radians() - o.rot;
@@ -217,26 +217,29 @@ impl StoryApp {
             Some(l) => (l.style, l.has_path, l.heads),
             None if self.selection.is_empty() => (self.style.clone(), true, true),
             None => {
+                ui.horizontal(|ui| self.opacity_field(ui));
                 faint(ui, tr("Une image n'a ni fond ni trait."));
                 return;
             }
         };
         ui.horizontal(|ui| {
-            if let Some(c) = self.color_well(ui, tr("Fond"), st.fill, true) {
+            if let Some(c) = self.color_well(ui, tr("Fond"), st.fill, Some(PickTarget::Fill)) {
                 self.set_fill(c);
             }
             ui.label(tr("Fond"));
             ui.add_space(14.0);
             if has_path {
-                if let Some(c) = self.color_well(ui, tr("Trait"), st.stroke, true) {
+                if let Some(c) = self.color_well(ui, tr("Trait"), st.stroke, Some(PickTarget::Stroke)) {
                     self.set_stroke(c);
                 }
                 ui.label(tr("Trait"));
             }
+            ui.add_space(10.0);
+            self.opacity_field(ui);
         });
         if has_path {
             ui.horizontal(|ui| {
-                ui.label(RichText::new(tr("Épaisseur")).color(theme::FAINT));
+                ui.label(RichText::new(tr("Épaisseur")).color(theme::faint()));
                 let mut w = st.width;
                 // Un groupe réduit à zéro perdrait les proportions de ses traits.
                 let min = if self.selected_nodes().iter().any(|n| n.is_group()) { 0.1 } else { 0.0 };
@@ -259,9 +262,9 @@ impl StoryApp {
             if let Some(d) = st.dash {
                 ui.horizontal(|ui| {
                     let (mut a, mut b) = (d[0], d[1]);
-                    ui.label(RichText::new(tr("Tiret")).color(theme::FAINT));
+                    ui.label(RichText::new(tr("Tiret")).color(theme::faint()));
                     let c1 = ui.add(DragValue::new(&mut a).speed(0.5).range(0.1..=400.0).max_decimals(1)).changed();
-                    ui.label(RichText::new(tr("Espace")).color(theme::FAINT));
+                    ui.label(RichText::new(tr("Espace")).color(theme::faint()));
                     let c2 = ui.add(DragValue::new(&mut b).speed(0.5).range(0.5..=400.0).max_decimals(1)).changed();
                     if c1 || c2 {
                         self.set_dash("prop:dash", Some([a, b]));
@@ -282,15 +285,25 @@ impl StoryApp {
         }
         if self.tool == Tool::Polygon {
             ui.horizontal(|ui| {
-                ui.label(RichText::new(tr("Côtés du polygone")).color(theme::FAINT));
+                ui.label(RichText::new(tr("Côtés du polygone")).color(theme::faint()));
                 ui.add(DragValue::new(&mut self.sides).range(3..=24));
             });
         }
         if self.tool == Tool::Text && self.selection.is_empty() {
             ui.horizontal(|ui| {
-                ui.label(RichText::new(tr("Taille du texte")).color(theme::FAINT));
+                ui.label(RichText::new(tr("Taille du texte")).color(theme::faint()));
                 ui.add(DragValue::new(&mut self.text_size).range(8.0..=400.0));
             });
+        }
+    }
+
+    /// Opacité des objets sélectionnés.
+    fn opacity_field(&mut self, ui: &mut Ui) {
+        let Some(o) = self.shown_opacity() else { return };
+        ui.label(RichText::new(tr("Opacité")).color(theme::faint()));
+        let mut pc = o * 100.0;
+        if ui.add(DragValue::new(&mut pc).speed(0.5).range(0.0..=100.0).max_decimals(0).suffix(" %")).changed() {
+            self.set_opacity(pc / 100.0);
         }
     }
 
@@ -310,7 +323,7 @@ impl StoryApp {
             }
         });
         ui.horizontal(|ui| {
-            ui.label(RichText::new(tr("Taille")).color(theme::FAINT));
+            ui.label(RichText::new(tr("Taille")).color(theme::faint()));
             let mut size = t.size;
             if ui.add(DragValue::new(&mut size).speed(0.5).range(4.0..=600.0).max_decimals(0)).changed() {
                 self.edit_selection("prop:tsize", |n| {
@@ -368,7 +381,14 @@ impl StoryApp {
                 self.mutate("", |p| p.seq_numbers = on);
             }
         }
-        section(ui, tr("Page A4"));
+        section(ui, tr("Format de page"));
+        ui.horizontal_wrapped(|ui| {
+            for f in PageFormat::ALL {
+                if ui.selectable_label(self.project.setup.page == f, f.label()).clicked() {
+                    self.run(&ctx, Cmd::PageFormat(f));
+                }
+            }
+        });
         ui.horizontal(|ui| {
             for o in [Orientation::Portrait, Orientation::Landscape] {
                 if ui.selectable_label(self.project.setup.orientation == o, crate::commands::label(&Cmd::Orientation(o))).clicked() {
@@ -395,7 +415,7 @@ impl StoryApp {
         ui.horizontal(|ui| {
             let r = self.project.setup.ratio;
             let (mut w, mut h) = (r.w, r.h);
-            ui.label(RichText::new(tr("Personnalisé")).color(theme::FAINT));
+            ui.label(RichText::new(tr("Personnalisé")).color(theme::faint()));
             let a = ui.add(DragValue::new(&mut w).speed(0.02).range(0.1..=10000.0).max_decimals(2)).changed();
             ui.label(":");
             let b = ui.add(DragValue::new(&mut h).speed(0.02).range(0.1..=10000.0).max_decimals(2)).changed();
@@ -468,7 +488,7 @@ impl StoryApp {
         let row = ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = 3.0;
             let (gr, grip) = ui.allocate_exact_size(vec2(16.0, 24.0), Sense::drag());
-            self.icons.paint(ui.painter(), "sc-grip", gr.center(), 13.0, if grip.hovered() { theme::ACCENT } else { theme::DISABLED });
+            self.icons.paint(ui.painter(), "sc-grip", gr.center(), 13.0, if grip.hovered() { theme::accent() } else { theme::disabled() });
             let grip = grip.on_hover_cursor(CursorIcon::Grab).on_hover_text(tr("Glisser pour réordonner"));
             if grip.drag_started() {
                 grip.dnd_set_drag_payload(Payload::Field(i));
@@ -480,7 +500,7 @@ impl StoryApp {
             }
             let mut label = f.label.clone();
             let w = (ui.available_width() - 56.0).max(60.0);
-            let col = if f.visible { theme::TEXT } else { theme::DISABLED };
+            let col = if f.visible { theme::text() } else { theme::disabled() };
             if ui.add(egui::TextEdit::singleline(&mut label).id(egui::Id::unique(("field-label", &f.id))).text_color(col).desired_width(w)).changed() {
                 self.mutate(&format!("type:label{}", f.id), |p| p.setup.fields[i].label = label);
             }
@@ -511,7 +531,7 @@ impl StoryApp {
         {
             let after = pos.y > r.rect.center().y;
             let y = if after { r.rect.max.y + 2.0 } else { r.rect.min.y - 2.0 };
-            ui.painter().hline(r.rect.x_range(), y, Stroke::new(2.0, theme::ACCENT));
+            ui.painter().hline(r.rect.x_range(), y, Stroke::new(2.0, theme::accent()));
             if ui.input(|i| i.pointer.any_released()) {
                 egui::DragAndDrop::clear_payload(ui.ctx());
                 let to = i + after as usize;
@@ -529,10 +549,10 @@ impl StoryApp {
         if !open || self.project.setup.fields.get(i).is_none_or(|x| x.id != f.id) {
             return;
         }
-        Frame::new().fill(theme::SUNKEN).corner_radius(5.0).inner_margin(Margin::same(8)).show(ui, |ui| {
+        Frame::new().fill(theme::sunken()).corner_radius(5.0).inner_margin(Margin::same(8)).show(ui, |ui| {
             ui.set_width(ui.available_width());
             ui.horizontal(|ui| {
-                ui.label(RichText::new(tr("Type")).color(theme::FAINT));
+                ui.label(RichText::new(tr("Type")).color(theme::faint()));
                 for (k, l) in [(FieldKind::Text, tr("Texte libre")), (FieldKind::List, tr("Liste"))] {
                     if ui.selectable_label(f.kind == k, l).clicked() {
                         self.mutate("", |p| p.setup.fields[i].kind = k);
@@ -540,7 +560,7 @@ impl StoryApp {
                 }
             });
             ui.horizontal(|ui| {
-                ui.label(RichText::new(tr("Place")).color(theme::FAINT));
+                ui.label(RichText::new(tr("Place")).color(theme::faint()));
                 for (k, l) in [(Place::Below, tr("Sous l'image")), (Place::Technical, tr("Technique"))] {
                     if ui.selectable_label(f.place == k, l).clicked() {
                         self.mutate("", |p| p.setup.fields[i].place = k);
@@ -549,7 +569,7 @@ impl StoryApp {
             });
             if f.place == Place::Below {
                 ui.horizontal(|ui| {
-                    ui.label(RichText::new(tr("Lignes réservées")).color(theme::FAINT));
+                    ui.label(RichText::new(tr("Lignes réservées")).color(theme::faint()));
                     let mut n = f.lines;
                     if ui.add(DragValue::new(&mut n).range(1..=8)).changed() {
                         self.mutate("prop:lines", |p| p.setup.fields[i].lines = n);
@@ -557,7 +577,7 @@ impl StoryApp {
                 });
             }
             if f.kind == FieldKind::List {
-                ui.label(RichText::new(tr("Suggestions, une par ligne")).color(theme::FAINT));
+                ui.label(RichText::new(tr("Suggestions, une par ligne")).color(theme::faint()));
                 let id = egui::Id::unique(("field-options", &f.id));
                 let mut t = ui.data_mut(|d| d.get_temp::<String>(id)).unwrap_or_else(|| f.options.join("\n"));
                 let e = ui.add(egui::TextEdit::multiline(&mut t).id(id.with("edit")).desired_rows(4).desired_width(f32::INFINITY));
@@ -581,7 +601,7 @@ impl StoryApp {
         let mine = presets::CATEGORIES.len();
         ui.horizontal(|ui| {
             let (r, _) = ui.allocate_exact_size(vec2(16.0, 22.0), Sense::hover());
-            self.icons.paint(ui.painter(), "search", r.center(), 14.0, theme::FAINT);
+            self.icons.paint(ui.painter(), "search", r.center(), 14.0, theme::faint());
             ui.add(egui::TextEdit::singleline(&mut self.preset_query).id(egui::Id::unique("preset-search")).hint_text(tr("Rechercher un preset")).desired_width(ui.available_width() - 8.0));
         });
         ui.horizontal_wrapped(|ui| {
@@ -606,7 +626,7 @@ impl StoryApp {
                     let (r, s) = ui.allocate_exact_size(vec2(18.0, 18.0), Sense::click());
                     paint_swatch(ui, r, Some(*c), s.hovered() || self.preset_color == i);
                     if self.preset_color == i {
-                        ui.painter().rect_stroke(r.expand(2.0), 5.0, Stroke::new(1.5, theme::ACCENT), egui::StrokeKind::Outside);
+                        ui.painter().rect_stroke(r.expand(2.0), 5.0, Stroke::new(1.5, theme::accent()), egui::StrokeKind::Outside);
                     }
                     if s.clicked() {
                         self.preset_color = i;
@@ -660,7 +680,7 @@ impl StoryApp {
         let Some((name, nodes)) = self.preset_nodes(r) else { return };
         let tile = egui::Rect::from_min_size(rect.min, vec2(size.x, size.x));
         let hover = resp.hovered() || resp.dragged();
-        ui.painter().rect(tile, 5.0, Color32::from_rgb(0xfa, 0xfa, 0xf8), Stroke::new(if hover { 2.0 } else { 1.0 }, if hover { theme::ACCENT } else { theme::DIVIDER }), egui::StrokeKind::Inside);
+        ui.painter().rect(tile, 5.0, Color32::from_rgb(0xfa, 0xfa, 0xf8), Stroke::new(if hover { 2.0 } else { 1.0 }, if hover { theme::accent() } else { theme::divider() }), egui::StrokeKind::Inside);
         let key = match r {
             PresetRef::Builtin(i) => format!("preset-{i}"),
             PresetRef::User(i) => format!("user-{i}"),
@@ -672,7 +692,7 @@ impl StoryApp {
         let tex = self.thumb(ui.ctx(), key, &nodes, m, px, px);
         ui.painter().image(tex, tile.shrink(6.0), egui::Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)), Color32::WHITE);
         let label = egui::Rect::from_min_max(pos2(rect.min.x, tile.max.y + 1.0), rect.max);
-        text_rows(ui, label, &name, 10.5, if hover { theme::TEXT } else { theme::FAINT }, Align2::CENTER_CENTER, 2);
+        text_rows(ui, label, &name, 10.5, if hover { theme::text() } else { theme::faint() }, Align2::CENTER_CENTER, 2);
         let n2 = name.clone();
         resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, &n2));
         if resp.drag_started() {
@@ -719,6 +739,14 @@ impl StoryApp {
 
     /// Miniature d'objets, refaite seulement si leur contenu change.
     pub fn thumb(&mut self, ctx: &egui::Context, key: String, nodes: &[Node], m: Affine, w: f64, h: f64) -> egui::TextureId {
+        let assets = std::mem::take(&mut self.assets);
+        let id = self.thumb_with(ctx, key, nodes, m, w, h, &assets);
+        self.assets = assets;
+        id
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn thumb_with(&mut self, ctx: &egui::Context, key: String, nodes: &[Node], m: Affine, w: f64, h: f64, assets: &Assets) -> egui::TextureId {
         let scale = ctx.pixels_per_point() as f64;
         let want = w * 1000.0 + h + scale;
         if let Some((n, s, t)) = self.thumbs.get(&key)
@@ -729,9 +757,9 @@ impl StoryApp {
         }
         let mut scene = scene::Scene { w, h, ops: Vec::new() };
         for n in nodes {
-            n.draw(m, &mut scene, &self.assets);
+            n.draw(m, &mut scene, assets);
         }
-        let img = raster::render_page(&scene, &self.assets, scale)
+        let img = raster::render_page(&scene, assets, scale)
             .map(|p| egui::ColorImage::from_rgba_premultiplied([p.width() as usize, p.height() as usize], p.data()))
             .unwrap_or_else(|| egui::ColorImage::filled([1, 1], Color32::TRANSPARENT));
         let tex = ctx.load_texture(&key, img, TextureOptions::LINEAR);
@@ -765,14 +793,14 @@ impl StoryApp {
         let sel = self.selection.contains(&n.id);
         let (r, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 26.0), Sense::click_and_drag());
         if sel || resp.hovered() {
-            ui.painter().rect_filled(r, 4.0, if sel { theme::SELECTED } else { theme::HOVER });
+            ui.painter().rect_filled(r, 4.0, if sel { theme::selected() } else { theme::hover() });
         }
         let x = r.min.x + 4.0 + depth as f32 * 14.0;
         let y = r.center().y;
         let mini = |ui: &mut Ui, app: &mut StoryApp, at: f32, icon: &str, on: bool, tip: &str, salt: &str| {
             let b = egui::Rect::from_center_size(pos2(at, y), vec2(20.0, 22.0));
             let s = ui.interact(b, ui.scope_id().with((salt, n.id)), Sense::click());
-            let c = if s.hovered() { theme::ACCENT } else if on { theme::FAINT } else { theme::DISABLED };
+            let c = if s.hovered() { theme::accent() } else if on { theme::faint() } else { theme::disabled() };
             app.icons.paint(ui.painter(), icon, b.center(), 13.0, c);
             s.on_hover_text(tip).clicked()
         };
@@ -788,7 +816,7 @@ impl StoryApp {
             Kind::Image(_) => "image",
             Kind::Path { .. } => "shapes",
         };
-        self.icons.paint(ui.painter(), icon, pos2(x + 29.0, y), 13.0, theme::FAINT);
+        self.icons.paint(ui.painter(), icon, pos2(x + 29.0, y), 13.0, theme::faint());
         let name_r = egui::Rect::from_min_max(pos2(x + 42.0, r.min.y + 2.0), pos2(r.max.x - 26.0, r.max.y - 2.0));
         match self.layer_rename.clone() {
             Some((id, mut t)) if id == n.id => {
@@ -806,7 +834,7 @@ impl StoryApp {
                     self.layer_rename = Some((id, t));
                 }
             }
-            _ => text_in(ui, name_r, &n.name, 12.5, if n.visible { theme::TEXT } else { theme::DISABLED }, Align2::LEFT_CENTER),
+            _ => text_in(ui, name_r, &n.name, 12.5, if n.visible { theme::text() } else { theme::disabled() }, Align2::LEFT_CENTER),
         }
         if resp.clicked() {
             self.crop = None;
@@ -833,7 +861,7 @@ impl StoryApp {
             {
                 // La liste montre le dessus en premier.
                 let above = p.y < r.center().y;
-                ui.painter().hline(r.x_range(), if above { r.min.y } else { r.max.y }, Stroke::new(2.0, theme::ACCENT));
+                ui.painter().hline(r.x_range(), if above { r.min.y } else { r.max.y }, Stroke::new(2.0, theme::accent()));
                 if resp.dnd_release_payload::<Payload>().is_some() {
                     let (from, target) = (*from, n.id);
                     if let Some(a) = self.active {

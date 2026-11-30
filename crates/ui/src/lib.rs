@@ -5,11 +5,16 @@ mod agents;
 mod app;
 mod canvas;
 mod chrome;
+mod clip;
 mod commands;
 mod dialogs;
 mod export;
+mod find;
+mod grid;
+mod guides;
 mod home;
 mod icons;
+mod keys;
 #[cfg(target_os = "macos")]
 mod mac;
 mod newdoc;
@@ -19,6 +24,9 @@ mod shots;
 mod snap;
 mod state;
 mod theme;
+mod transfer;
+mod updates;
+mod versions;
 mod widgets;
 
 pub use app::StoryApp;

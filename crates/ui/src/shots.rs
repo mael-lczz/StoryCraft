@@ -52,6 +52,51 @@ impl StoryApp {
 
     // --- Actions ---------------------------------------------------------------------------------
 
+    /// Statut commun aux plans sélectionnés.
+    pub fn common_status(&self) -> Option<Status> {
+        let mut all = self.selected_shots().into_iter().filter_map(|id| self.project.shot(id)).map(|s| s.status);
+        let first = all.next()?;
+        all.all(|s| s == first).then_some(first)
+    }
+
+    pub fn set_status(&mut self, s: Status) {
+        let ids = self.selected_shots();
+        if ids.iter().any(|id| self.project.shot(*id).is_some_and(|x| x.status != s)) {
+            self.mutate("", |p| p.shots.iter_mut().filter(|x| ids.contains(&x.id)).for_each(|x| x.status = s));
+        }
+    }
+
+    /// Statuts à choisir ; renvoie celui choisi.
+    fn status_choices(&self, ui: &mut Ui) -> Option<Status> {
+        let now = self.common_status();
+        let mut pick = None;
+        for s in Status::ALL {
+            ui.horizontal(|ui| {
+                status_dot(ui, s);
+                if ui.selectable_label(now == Some(s), s.label(i18n::ui())).clicked() {
+                    pick = Some(s);
+                }
+            });
+        }
+        pick
+    }
+
+    fn status_field(&mut self, ui: &mut Ui) {
+        ui.horizontal(|ui| {
+            ui.label(tr("Statut"));
+            let now = self.common_status();
+            let text = now.map_or(tr("valeurs multiples"), |s| s.label(i18n::ui()));
+            if let Some(s) = now {
+                status_dot(ui, s);
+            }
+            let mut pick = None;
+            egui::ComboBox::from_id_salt("shot-status").width(110.0).selected_text(text).show_ui(ui, |ui| pick = self.status_choices(ui));
+            if let Some(s) = pick {
+                self.set_status(s);
+            }
+        });
+    }
+
     pub fn delete_shots(&mut self) {
         let ids = self.selected_shots();
         let Some(first) = self.project.shots.iter().position(|s| ids.contains(&s.id)) else { return };
@@ -76,7 +121,7 @@ impl StoryApp {
             let seq = p.shots[last].seq;
             let mut copies: Vec<Shot> = p.shots.iter().filter(|s| ids.contains(&s.id)).cloned().collect();
             for s in &mut copies {
-                (s.id, s.num, s.seq) = (p.id(), None, seq);
+                (s.id, s.num, s.seq, s.status) = (p.id(), None, seq, Status::Todo);
                 p.refresh_ids(&mut s.items);
             }
             let new: Vec<u64> = copies.iter().map(|s| s.id).collect();
@@ -111,7 +156,7 @@ impl StoryApp {
     // --- Liste -----------------------------------------------------------------------------------
 
     pub fn shots_panel(&mut self, ui: &mut Ui) {
-        Panel::left("shots").default_size(172.0).size_range(130.0..=280.0).resizable(true).frame(Frame::new().fill(theme::PANEL).inner_margin(Margin::symmetric(8, 8))).show(ui, |ui| {
+        Panel::left("shots").default_size(172.0).size_range(130.0..=280.0).resizable(true).frame(Frame::new().fill(theme::panel()).inner_margin(Margin::symmetric(8, 8))).show(ui, |ui| {
             let ctx = ui.ctx().clone();
             ui.horizontal(|ui| {
                 let n = self.selected_shots().len();
@@ -137,7 +182,7 @@ impl StoryApp {
                     } else if i > 0 && self.project.shots[i].seq.is_none() && self.project.shots[i - 1].seq.is_some() {
                         faint(ui, tr("Hors séquence"));
                     }
-                    self.shot_tile(ui, i, w);
+                    self.shot_tile(ui, i, w, false);
                     i += 1;
                 }
             });
@@ -145,7 +190,7 @@ impl StoryApp {
     }
 
     /// En-tête de séquence : nom, durée ; se glisse pour déplacer tous ses plans.
-    fn sequence_row(&mut self, ui: &mut Ui, i: usize, w: f32) {
+    pub fn sequence_row(&mut self, ui: &mut Ui, i: usize, w: f32) {
         let Some(rank) = self.project.sequence_rank(i) else { return };
         let seq = self.project.sequences[rank].clone();
         let (r, resp) = ui.allocate_exact_size(vec2(w, 24.0), Sense::click_and_drag());
@@ -168,18 +213,18 @@ impl StoryApp {
             }
             return;
         }
-        ui.painter().rect_filled(r, 5.0, if resp.hovered() { theme::HOVER } else { theme::SUNKEN });
+        ui.painter().rect_filled(r, 5.0, if resp.hovered() { theme::hover() } else { theme::sunken() });
         let t = self.project.sequence_seconds(seq.id);
         let dur = if t > 0.0 { format_duration(t, i18n::ui()) } else { String::new() };
-        let g = ui.painter().layout_no_wrap(dur.clone(), egui::FontId::proportional(11.0), theme::FAINT);
+        let g = ui.painter().layout_no_wrap(dur.clone(), egui::FontId::proportional(11.0), theme::faint());
         let inner = r.shrink2(vec2(6.0, 0.0));
         let title = match seq.name.trim() {
             "" => self.project.sequence_title(rank, i18n::ui()),
             n => format!("{}. {n}", rank + 1),
         };
         let left = egui::Rect::from_min_max(inner.min, pos2(inner.max.x - g.size().x - 6.0, inner.max.y));
-        text_in(ui, left, &title, 12.0, theme::ACCENT, Align2::LEFT_CENTER);
-        text_in(ui, inner, &dur, 11.0, theme::FAINT, Align2::RIGHT_CENTER);
+        text_in(ui, left, &title, 12.0, theme::accent(), Align2::LEFT_CENTER);
+        text_in(ui, inner, &dur, 11.0, theme::faint(), Align2::RIGHT_CENTER);
         let label = self.project.sequence_title(rank, i18n::ui());
         resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, &label));
         if resp.double_clicked() {
@@ -213,38 +258,60 @@ impl StoryApp {
         resp.on_hover_text(tr("Double-clic pour renommer, glisser pour déplacer la séquence"));
     }
 
-    fn shot_tile(&mut self, ui: &mut Ui, i: usize, w: f32) {
+    /// Vignette d'un plan, dans la liste ou dans la grille.
+    pub fn shot_tile(&mut self, ui: &mut Ui, i: usize, w: f32, grid: bool) {
         let Some(shot) = self.project.shots.get(i).cloned() else { return };
         let ratio = self.project.setup.ratio.value() as f32;
         let (tw, th) = {
             let tw = w - 8.0;
-            let th = (tw / ratio).min(110.0);
+            let th = (tw / ratio).min(if grid { w * 1.1 } else { 110.0 });
             (th * ratio, th)
         };
-        let (r, resp) = ui.allocate_exact_size(vec2(w, th + 26.0), Sense::click_and_drag());
+        let (r, resp) = ui.allocate_exact_size(vec2(w, th + if grid { 44.0 } else { 26.0 }), Sense::click_and_drag());
+        if self.grid_reveal == Some(shot.id) && grid {
+            self.grid_reveal = None;
+            ui.scroll_to_rect(r, None);
+        }
         let active = self.active == Some(shot.id);
         let picked = self.shot_sel.contains(&shot.id);
         let number = self.project.shot_number(i);
         if ui.is_rect_visible(r) {
-            if active || picked || resp.hovered() {
-                ui.painter().rect_filled(r, 6.0, if active || picked { theme::SELECTED } else { theme::HOVER });
+            if grid || active || picked || resp.hovered() {
+                let bg = if active || picked { theme::selected() } else if resp.hovered() { theme::hover() } else { theme::panel() };
+                ui.painter().rect_filled(r, 6.0, bg);
             }
             let f = egui::Rect::from_min_size(pos2(r.center().x - tw / 2.0, r.min.y + 4.0), vec2(tw, th));
             ui.painter().rect_filled(f, 2.0, Color32::WHITE);
             let m = Affine::scale(tw as f64 / storycraft_core::FRAME_W);
-            let tex = self.thumb(ui.ctx(), format!("shot-{}", shot.id), &shot.items, m, tw as f64, th as f64);
+            let key = if grid { format!("grid-{}", shot.id) } else { format!("shot-{}", shot.id) };
+            let tex = self.thumb(ui.ctx(), key, &shot.items, m, tw as f64, th as f64);
             ui.painter().image(tex, f, egui::Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)), Color32::WHITE);
-            ui.painter().rect_stroke(f, 2.0, Stroke::new(1.0, if active || picked { theme::ACCENT } else { theme::BORDER }), egui::StrokeKind::Outside);
-            let lr = egui::Rect::from_min_max(pos2(r.min.x + 6.0, f.max.y + 2.0), r.max - vec2(6.0, 2.0));
-            text_in(ui, lr, &tf!("Plan {n}", n = number), 12.0, theme::TEXT, Align2::LEFT_CENTER);
-            text_in(ui, lr, &display_duration(&shot.duree), 11.5, theme::FAINT, Align2::RIGHT_CENTER);
+            ui.painter().rect_stroke(f, 2.0, Stroke::new(1.0, if active || picked { theme::accent() } else { theme::border() }), egui::StrokeKind::Outside);
+            let mut lr = egui::Rect::from_min_max(pos2(r.min.x + 6.0, f.max.y + 2.0), pos2(r.max.x - 6.0, f.max.y + 22.0));
+            if grid {
+                let text = self.project.setup.fields.iter().map(|d| shot.value(&d.id).trim()).find(|v| !v.is_empty()).unwrap_or_default().replace('\n', " ");
+                let below = egui::Rect::from_min_max(pos2(lr.min.x, lr.max.y - 2.0), pos2(lr.max.x, lr.max.y + 16.0));
+                text_in(ui, below, &text, 11.5, theme::faint(), Align2::LEFT_CENTER);
+            }
+            if grid || shot.status != Status::Todo {
+                ui.painter().circle_filled(pos2(lr.min.x + 5.0, lr.center().y), 4.5, theme::to_egui(shot.status.color()));
+                lr.min.x += 14.0;
+            }
+            text_in(ui, lr, &tf!("Plan {n}", n = number), 12.0, theme::text(), Align2::LEFT_CENTER);
+            text_in(ui, lr, &display_duration(&shot.duree), 11.5, theme::faint(), Align2::RIGHT_CENTER);
         }
         let label = tf!("Vignette plan {n}", n = number);
         resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, &label));
         if resp.clicked() {
             let m = ui.input(|i| i.modifiers);
             self.click_shot(i, m);
-            self.reveal_shot(shot.id);
+            if !grid {
+                self.reveal_shot(shot.id);
+            }
+        }
+        if resp.double_clicked() && grid {
+            self.activate(Some(shot.id));
+            self.toggle_grid();
         }
         if resp.drag_started() {
             let ids = if picked { self.selected_shots() } else { vec![shot.id] };
@@ -257,8 +324,13 @@ impl StoryApp {
             && let Payload::Shots(ids) = &*h
             && let Some(p) = ui.input(|i| i.pointer.hover_pos())
         {
-            let after = p.y > r.center().y;
-            ui.painter().hline(r.x_range(), if after { r.max.y + 2.0 } else { r.min.y - 2.0 }, Stroke::new(2.5, theme::ACCENT));
+            let after = if grid { p.x > r.center().x } else { p.y > r.center().y };
+            let st = Stroke::new(2.5, theme::accent());
+            if grid {
+                ui.painter().vline(if after { r.max.x + 5.0 } else { r.min.x - 5.0 }, r.y_range(), st);
+            } else {
+                ui.painter().hline(r.x_range(), if after { r.max.y + 2.0 } else { r.min.y - 2.0 }, st);
+            }
             if resp.dnd_release_payload::<Payload>().is_some() {
                 self.drop_shots(ids, i + after as usize, Some(shot.seq));
             }
@@ -284,6 +356,19 @@ impl StoryApp {
             ui.close();
         }
         ui.separator();
+        for c in [Cmd::CopyShots, Cmd::PasteShots] {
+            if ui.button(crate::commands::label(&c)).clicked() {
+                self.run(&ctx, c);
+                ui.close();
+            }
+        }
+        ui.separator();
+        ui.menu_button(tr("Statut"), |ui| {
+            if let Some(s) = self.status_choices(ui) {
+                self.set_status(s);
+                ui.close();
+            }
+        });
         ui.menu_button(tr("Séquence"), |ui| {
             if let Some(q) = self.sequence_choices(ui, None) {
                 let ids = self.selected_shots();
@@ -347,10 +432,11 @@ impl StoryApp {
                 self.set_slot(&Slot::Duration(shot.id), d.clone());
             }
             if !d.trim().is_empty() && parse_duration(&d).is_none() {
-                ui.label(RichText::new(tr("durée non reconnue")).color(theme::WARN).size(11.5));
+                ui.label(RichText::new(tr("durée non reconnue")).color(theme::warn()).size(11.5));
             }
         });
         self.sequence_field(ui, &ids);
+        self.status_field(ui);
         divider(ui);
         let w = ui.available_width();
         for f in self.project.setup.fields.clone() {
@@ -407,6 +493,7 @@ impl StoryApp {
             }
         });
         self.sequence_field(ui, ids);
+        self.status_field(ui);
         divider(ui);
         let w = ui.available_width();
         for f in self.project.setup.fields.clone() {
@@ -437,9 +524,9 @@ impl StoryApp {
 
 fn field_label(ui: &mut Ui, f: &FieldDef) {
     ui.horizontal(|ui| {
-        ui.label(RichText::new(&f.label).color(theme::FAINT).size(12.0));
+        ui.label(RichText::new(&f.label).color(theme::faint()).size(12.0));
         if !f.visible {
-            ui.label(RichText::new(tr("(masqué)")).color(theme::DISABLED).size(11.0));
+            ui.label(RichText::new(tr("(masqué)")).color(theme::disabled()).size(11.0));
         }
     });
 }

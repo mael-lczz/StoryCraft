@@ -13,15 +13,19 @@ use storycraft_core::*;
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Page {
     General,
+    Files,
+    Keys,
     Defaults,
     Agents,
 }
 
 impl Page {
-    const ALL: [Page; 3] = [Page::General, Page::Defaults, Page::Agents];
+    const ALL: [Page; 5] = [Page::General, Page::Files, Page::Keys, Page::Defaults, Page::Agents];
     fn id(self) -> &'static str {
         match self {
             Page::General => "settings-general",
+            Page::Files => "settings-files",
+            Page::Keys => "settings-keys",
             Page::Defaults => "settings-defaults",
             Page::Agents => "settings-agents",
         }
@@ -29,6 +33,8 @@ impl Page {
     fn label(self) -> (&'static str, &'static str) {
         match self {
             Page::General => ("settings", tr("Général")),
+            Page::Files => ("save", tr("Enregistrement")),
+            Page::Keys => ("sc-keys", tr("Raccourcis clavier")),
             Page::Defaults => ("file-plus", tr("Valeurs par défaut")),
             Page::Agents => ("star", tr("Agents IA (MCP)")),
         }
@@ -46,6 +52,10 @@ impl StoryApp {
             self.agents_asked();
             self.agent_rows = rows();
         }
+        if page == Page::Files {
+            self.recoveries = store::recoveries();
+        }
+        self.recording = None;
         self.settings_field = None;
     }
 
@@ -67,12 +77,12 @@ impl StoryApp {
                     let (icon, name) = p.label();
                     let (r, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 30.0), egui::Sense::click());
                     if *page == p || resp.hovered() {
-                        ui.painter().rect_filled(r, 5.0, if *page == p { theme::SELECTED } else { theme::HOVER });
+                        ui.painter().rect_filled(r, 5.0, if *page == p { theme::selected() } else { theme::hover() });
                     }
-                    let c = if *page == p { theme::ACCENT } else { theme::MUTED };
+                    let c = if *page == p { theme::accent() } else { theme::muted() };
                     self.icons.paint(ui.painter(), icon, r.left_center() + vec2(16.0, 0.0), 14.0, c);
                     let t = egui::Rect::from_min_max(r.min + vec2(32.0, 0.0), r.max);
-                    text_in(ui, t, name, 13.0, theme::TEXT, egui::Align2::LEFT_CENTER);
+                    text_in(ui, t, name, 13.0, theme::text(), egui::Align2::LEFT_CENTER);
                     resp.widget_info(|| egui::WidgetInfo::selected(egui::Role::Tab, true, *page == p, name));
                     if resp.clicked() {
                         *page = p;
@@ -82,6 +92,8 @@ impl StoryApp {
             });
             column(ui, page.id(), w, h, |ui| match *page {
                 Page::General => self.settings_general(ui),
+                Page::Files => self.settings_files(ui),
+                Page::Keys => self.settings_keys(ui),
                 Page::Defaults => self.settings_defaults(ui),
                 Page::Agents => self.settings_agents(ui),
             });
@@ -89,6 +101,16 @@ impl StoryApp {
     }
 
     fn settings_general(&mut self, ui: &mut Ui) {
+        section(ui, tr("Thème"));
+        ui.horizontal(|ui| {
+            for (t, l) in [(store::Theme::Dark, tr("Sombre")), (store::Theme::Light, tr("Clair")), (store::Theme::System, tr("Comme le système"))] {
+                if ui.selectable_label(self.settings.theme == t, l).clicked() && self.settings.theme != t {
+                    self.settings.theme = t;
+                    theme::choose(ui.ctx(), t);
+                    self.keep_settings();
+                }
+            }
+        });
         section(ui, tr("Langue de l'interface"));
         let system = tf!("Langue du système ({langue})", langue = Lang::system().name());
         if let Some(l) = optional_lang(ui, "ui-lang", self.settings.lang, &system) {
@@ -103,12 +125,6 @@ impl StoryApp {
         }
         faint(ui, tr("La langue d'un projet règle ses pages et ses champs. Celle du projet ouvert se change dans l'onglet « Page »."));
         divider(ui);
-        section(ui, tr("Enregistrement"));
-        let mut on = self.settings.autosave;
-        if ui.checkbox(&mut on, label(&Cmd::ToggleAutosave)).changed() {
-            self.settings.autosave = on;
-            self.keep_settings();
-        }
         section(ui, tr("Dessin"));
         let mut on = self.settings.snap;
         if ui.checkbox(&mut on, tr("Magnétisme : bords, centres et objets")).changed() {
@@ -119,6 +135,128 @@ impl StoryApp {
         let mut on = self.settings.scale_strokes;
         if ui.checkbox(&mut on, tr("Adapter l'épaisseur des traits au redimensionnement")).changed() {
             self.settings.scale_strokes = on;
+            self.keep_settings();
+        }
+        divider(ui);
+        self.settings_updates(ui);
+    }
+
+    fn settings_updates(&mut self, ui: &mut Ui) {
+        section(ui, tr("Mises à jour"));
+        let mut on = self.settings.check_updates;
+        if ui.checkbox(&mut on, tr("Rechercher une nouvelle version une fois par jour")).changed() {
+            self.settings.check_updates = on;
+            self.keep_settings();
+        }
+        faint(ui, tr("Désactivé par défaut. C'est le seul accès au réseau de StoryCraft : il demande à GitHub le numéro de la dernière version, sans rien transmettre de tes projets ni de toi."));
+        ui.horizontal(|ui| {
+            let ready = !self.checking();
+            if ui.add_enabled(ready, egui::Button::new(tr("Vérifier maintenant"))).clicked() {
+                self.check_updates(&ui.ctx().clone(), true);
+            }
+            faint(ui, &tf!("Version {v}", v = env!("CARGO_PKG_VERSION")));
+            if let Some(v) = self.updates.found.clone()
+                && ui.button(tf!("Télécharger {v}", v = v)).clicked()
+            {
+                ui.ctx().open_url(egui::OpenUrl::new_tab(update::PAGE));
+            }
+        });
+    }
+
+    fn settings_files(&mut self, ui: &mut Ui) {
+        let before = self.settings.clone();
+        section(ui, tr("Sauvegarde automatique"));
+        ui.checkbox(&mut self.settings.autosave, label(&Cmd::ToggleAutosave));
+        ui.horizontal(|ui| {
+            ui.label(RichText::new(tr("Délai après la dernière modification")).color(theme::faint()));
+            ui.add(DragValue::new(&mut self.settings.autosave_delay).range(1..=600).suffix(" s")).on_hover_text(tr("Glisser pour changer, ou cliquer pour taper"));
+        });
+        divider(ui);
+        section(ui, tr("Dossiers par défaut"));
+        for export in [false, true] {
+            let title = if export { tr("Exporter dans") } else { tr("Enregistrer dans") };
+            let dir = if export { self.settings.export_dir.clone() } else { self.settings.save_dir.clone() };
+            ui.horizontal(|ui| {
+                let (r, _) = ui.allocate_exact_size(vec2(110.0, 22.0), egui::Sense::hover());
+                text_in(ui, r, title, 13.0, theme::faint(), egui::Align2::LEFT_CENTER);
+                let text = dir.as_ref().map_or(tr("Dernier dossier utilisé").to_string(), |d| d.display().to_string());
+                let w = ui.available_width() - 150.0;
+                let (r, resp) = ui.allocate_exact_size(vec2(w, 22.0), egui::Sense::hover());
+                text_in(ui, r, &text, 13.0, theme::text(), egui::Align2::LEFT_CENTER);
+                resp.on_hover_text(text);
+                let mut new = dir.clone();
+                if ui.button(tr("Choisir…")).clicked() {
+                    let d = rfd::FileDialog::new();
+                    let d = if let Some(p) = dir.as_ref().filter(|p| p.is_dir()) { d.set_directory(p) } else { d };
+                    if let Some(p) = d.pick_folder() {
+                        new = Some(p);
+                    }
+                }
+                if dir.is_some() && self.icon_button(ui, "x", 12.0, false, tr("Dernier dossier utilisé")).clicked() {
+                    new = None;
+                }
+                if export { self.settings.export_dir = new } else { self.settings.save_dir = new }
+            });
+        }
+        faint(ui, tr("Pour un nouveau projet et pour les exports. Un projet déjà enregistré garde son dossier."));
+        divider(ui);
+        section(ui, tr("Historique des versions"));
+        ui.horizontal(|ui| {
+            let mut on = self.settings.versions > 0;
+            if ui.checkbox(&mut on, tr("Garder des versions de chaque projet")).changed() {
+                self.settings.versions = if on { 40 } else { 0 };
+            }
+            if on {
+                ui.add(DragValue::new(&mut self.settings.versions).range(2..=500));
+                ui.label(RichText::new(tr("au plus")).color(theme::faint()));
+            }
+        });
+        faint(ui, tr("Une version est gardée à l'enregistrement, puis toutes les dix minutes de travail. Les images ne sont stockées qu'une fois."));
+        divider(ui);
+        section(ui, tr("Récupération"));
+        ui.checkbox(&mut self.settings.recovery, tr("Garder une copie des projets jamais enregistrés"));
+        let list = self.recoveries.clone();
+        if list.is_empty() {
+            faint(ui, tr("Aucun projet à récupérer."));
+        }
+        let mut open = None;
+        for p in &list {
+            ui.horizontal(|ui| {
+                let when = p.metadata().and_then(|m| m.modified()).ok().and_then(|t| t.elapsed().ok()).map_or(String::new(), crate::home::ago);
+                let size = p.metadata().map(|m| m.len()).unwrap_or(0);
+                ui.label(format!("{when}  ·  {}", tf!("{n} Ko", n = size.div_ceil(1024))));
+                if ui.button(tr("Récupérer")).clicked() {
+                    open = Some(p.clone());
+                }
+                if ui.button(tr("Supprimer")).clicked() {
+                    self.dialogs.push(Dialog::Confirm {
+                        title: tr("Supprimer cette récupération ?").into(),
+                        text: tr("Le projet non enregistré sera définitivement perdu.").into(),
+                        ok: tr("Supprimer"),
+                        what: ConfirmWhat::DeleteFile(p.clone()),
+                    });
+                }
+            });
+        }
+        ui.horizontal(|ui| {
+            if ui.button(tr("Afficher le dossier")).clicked() {
+                let dir = store::recovery_dir();
+                let _ = std::fs::create_dir_all(&dir);
+                crate::home::open_dir(&dir);
+            }
+            if list.len() > 1 && ui.button(tr("Tout supprimer…")).clicked() {
+                self.dialogs.push(Dialog::Confirm {
+                    title: tr("Supprimer toutes les récupérations ?").into(),
+                    text: tr("Ces projets non enregistrés seront définitivement perdus.").into(),
+                    ok: tr("Supprimer"),
+                    what: ConfirmWhat::Recoveries,
+                });
+            }
+        });
+        if let Some(p) = open {
+            self.guard(After::OpenPath(p));
+        }
+        if self.settings != before {
             self.keep_settings();
         }
     }
@@ -141,17 +279,17 @@ impl StoryApp {
         section(ui, tr("Style de départ"));
         let mut st = self.settings.style.clone();
         ui.horizontal(|ui| {
-            if let Some(c) = self.color_well(ui, tr("Fond"), st.fill, true) {
+            if let Some(c) = self.color_well(ui, tr("Fond"), st.fill, None) {
                 st.fill = c;
             }
             ui.label(tr("Fond"));
             ui.add_space(14.0);
-            if let Some(c) = self.color_well(ui, tr("Trait"), st.stroke, true) {
+            if let Some(c) = self.color_well(ui, tr("Trait"), st.stroke, None) {
                 st.stroke = c;
             }
             ui.label(tr("Trait"));
             ui.add_space(14.0);
-            ui.label(RichText::new(tr("Épaisseur")).color(theme::FAINT));
+            ui.label(RichText::new(tr("Épaisseur")).color(theme::faint()));
             ui.add(DragValue::new(&mut st.width).speed(0.2).range(0.0..=200.0).max_decimals(1));
         });
         if st != self.settings.style {
@@ -160,7 +298,7 @@ impl StoryApp {
             self.keep_settings();
         }
         ui.horizontal(|ui| {
-            ui.label(RichText::new(tr("Taille du texte")).color(theme::FAINT));
+            ui.label(RichText::new(tr("Taille du texte")).color(theme::faint()));
             if ui.add(DragValue::new(&mut self.settings.text_size).range(8.0..=400.0)).changed() {
                 self.text_size = self.settings.text_size;
                 self.keep_settings();
@@ -189,7 +327,7 @@ impl StoryApp {
             faint(ui, tr("Choisis un champ pour voir sa liste."));
             return;
         };
-        ui.label(RichText::new(tr("Suggestions, une par ligne")).color(theme::FAINT));
+        ui.label(RichText::new(tr("Suggestions, une par ligne")).color(theme::faint()));
         let e = egui::TextEdit::multiline(&mut text).id(egui::Id::unique("settings-options")).desired_rows(7).desired_width(f32::INFINITY).return_key(Some(egui::KeyboardShortcut::new(egui::Modifiers::NONE, egui::Key::Enter)));
         let changed = ui.add(e).changed();
         let original = base.fields.iter().find(|f| f.id == id).map(|f| f.options.clone()).unwrap_or_default();
@@ -220,7 +358,7 @@ impl StoryApp {
         for r in &mut list {
             ui.horizontal(|ui| {
                 ui.checkbox(&mut r.on, r.agent.name);
-                let (t, c) = if r.was { (tr("connecté"), theme::ACCENT) } else { (tr("pas connecté"), theme::FAINT) };
+                let (t, c) = if r.was { (tr("connecté"), theme::accent()) } else { (tr("pas connecté"), theme::faint()) };
                 ui.label(RichText::new(t).size(11.5).color(c));
             });
         }
@@ -244,11 +382,11 @@ impl StoryApp {
         match storycraft_mcp::connect::exe() {
             Ok(p) => faint(ui, &tf!("Application : {chemin}", chemin = p.display())),
             Err(e) => {
-                ui.label(RichText::new(e).color(theme::WARN));
+                ui.label(RichText::new(e).color(theme::warn()));
             }
         }
         faint(ui, if self.agents_ready() { tr("Canal local ouvert : les agents connectés peuvent agir dans l'app.") } else { tr("Canal local fermé.") });
-        faint(ui, tr("StoryCraft n'envoie rien sur le réseau. Un agent connecté peut transmettre le projet à son service d'IA."));
+        faint(ui, tr("StoryCraft n'envoie rien de tes projets sur le réseau. Un agent connecté peut transmettre le projet à son service d'IA."));
     }
 
     pub fn copy_config_button(&mut self, ui: &mut Ui) {

@@ -14,7 +14,7 @@ fn bar(fill: Color32) -> Frame {
 
 impl StoryApp {
     pub fn top_bar(&mut self, ui: &mut Ui) {
-        Panel::top("app-bar").exact_size(38.0).frame(bar(theme::BACKGROUND)).show_separator_line(false).show(ui, |ui| {
+        Panel::top("app-bar").exact_size(38.0).frame(bar(theme::background())).show_separator_line(false).show(ui, |ui| {
             ui.horizontal_centered(|ui| {
                 let brand = self.icons.brand(ui.ctx());
                 let (r, resp) = ui.allocate_exact_size(vec2(24.0, 24.0), Sense::click());
@@ -45,8 +45,13 @@ impl StoryApp {
                     if !self.open {
                         return;
                     }
-                    if ui.add(egui::Button::new(RichText::new(tr("Exporter…")).color(Color32::from_gray(20)).font(theme::semibold(12.5))).fill(theme::ACCENT)).clicked() {
+                    if ui.add(egui::Button::new(RichText::new(tr("Exporter…")).color(theme::on_accent()).font(theme::semibold(12.5))).fill(theme::accent())).clicked() {
                         self.run(&ui.ctx().clone(), Cmd::Export);
+                    }
+                    if let Some(v) = self.updates.found.clone()
+                        && ui.add(egui::Button::new(RichText::new(tf!("Version {v} disponible", v = v)).color(theme::accent()).size(12.0))).on_hover_text(tr("Ouvrir la page de téléchargement")).clicked()
+                    {
+                        ui.ctx().open_url(egui::OpenUrl::new_tab(update::PAGE));
                     }
                     ui.add_space(6.0);
                     let per = self.project.setup.per_page;
@@ -86,7 +91,7 @@ impl StoryApp {
                     };
                     let t = format!("{name} @ {:.0} %{}", self.zoom * 72.0 / 96.0 * 100.0, if self.dirty { " •" } else { "" });
                     let r = ui.available_rect_before_wrap();
-                    text_in(ui, r, &t, 12.5, theme::MUTED, Align2::CENTER_CENTER);
+                    text_in(ui, r, &t, 12.5, theme::muted(), Align2::CENTER_CENTER);
                 });
             });
         });
@@ -127,18 +132,19 @@ impl StoryApp {
     }
 
     pub fn toolbar(&mut self, ui: &mut Ui) {
-        let frame = Frame::new().fill(theme::PANEL).inner_margin(Margin::symmetric(5, 8));
+        let frame = Frame::new().fill(theme::panel()).inner_margin(Margin::symmetric(5, 8));
         Panel::left("tools").exact_size(46.0).resizable(false).frame(frame).show(ui, |ui| {
             ui.spacing_mut().item_spacing.y = 3.0;
             ui.vertical_centered(|ui| {
                 for t in Tool::ALL {
                     if matches!(t, Tool::Pen | Tool::Hand) {
                         let r = ui.available_rect_before_wrap();
-                        ui.painter().hline(r.shrink(7.0).x_range(), ui.cursor().min.y + 3.0, Stroke::new(1.0, theme::DIVIDER));
+                        ui.painter().hline(r.shrink(7.0).x_range(), ui.cursor().min.y + 3.0, Stroke::new(1.0, theme::divider()));
                         ui.add_space(8.0);
                     }
-                    let (name, icon, key, _) = t.info();
-                    if self.icon_button_at(ui, icon, vec2(34.0, 32.0), 18.0, self.tool == t, &format!("{name} ({key})")).clicked() {
+                    let (name, icon, _) = t.info();
+                    let key = commands::shortcut_text(&Cmd::Tool(t));
+                    if self.icon_button_at(ui, icon, vec2(34.0, 32.0), 18.0, self.tool == t, &if key.is_empty() { name.to_string() } else { format!("{name} ({key})") }).clicked() {
                         self.set_tool(t);
                     }
                 }
@@ -149,10 +155,10 @@ impl StoryApp {
                 ui.add_space(10.0);
                 // Fond et trait, comme en bas de la barre d'outils de la suite.
                 let st = self.shown_style();
-                if let Some(c) = self.color_well(ui, tr("Fond"), st.fill, true) {
+                if let Some(c) = self.color_well(ui, tr("Fond"), st.fill, Some(PickTarget::Fill)) {
                     self.set_fill(c);
                 }
-                if let Some(c) = self.color_well(ui, tr("Trait"), st.stroke, true) {
+                if let Some(c) = self.color_well(ui, tr("Trait"), st.stroke, Some(PickTarget::Stroke)) {
                     self.set_stroke(c);
                 }
                 if self.icon_button_at(ui, "dc-swap", vec2(28.0, 22.0), 14.0, false, tr("Échanger fond et trait")).clicked() {
@@ -163,24 +169,24 @@ impl StoryApp {
     }
 
     pub fn hint_bar(&mut self, ui: &mut Ui) {
-        Panel::bottom("hints").exact_size(26.0).frame(bar(theme::PANEL)).show_separator_line(false).show(ui, |ui| {
+        Panel::bottom("hints").exact_size(26.0).frame(bar(theme::panel())).show_separator_line(false).show(ui, |ui| {
             ui.horizontal_centered(|ui| {
                 let t = if self.crop.is_some() {
                     tr("**Glisser** les poignées pour recadrer | **Glisser** l'image pour la déplacer sous le cadre | **Entrée** ou **Échap** pour valider")
                 } else if self.field_edit.is_some() {
                     tr("**Entrée** pour valider | **Maj+Entrée** pour aller à la ligne | **Tab** pour passer au champ suivant")
                 } else {
-                    self.tool.info().3
+                    self.tool.info().2
                 };
                 let (name, icon) = (self.tool.info().0, self.tool.info().1);
                 let (r, _) = ui.allocate_exact_size(vec2(18.0, 18.0), Sense::hover());
-                self.icons.paint(ui.painter(), icon, r.center(), 14.0, theme::FAINT);
+                self.icons.paint(ui.painter(), icon, r.center(), 14.0, theme::faint());
                 let mut job = egui::text::LayoutJob::default();
-                job.append(name, 0.0, egui::TextFormat::simple(theme::semibold(12.0), theme::FAINT));
+                job.append(name, 0.0, egui::TextFormat::simple(theme::semibold(12.0), theme::faint()));
                 job.append("    ", 0.0, Default::default());
                 for (i, part) in t.split("**").enumerate() {
                     let f = if i % 2 == 1 { theme::semibold(12.0) } else { FontId::proportional(12.0) };
-                    job.append(&part.replace('|', "  |  "), 0.0, egui::TextFormat::simple(f, if i % 2 == 1 { theme::TEXT } else { theme::MUTED }));
+                    job.append(&part.replace('|', "  |  "), 0.0, egui::TextFormat::simple(f, if i % 2 == 1 { theme::text() } else { theme::muted() }));
                 }
                 job.wrap.max_rows = 1;
                 ui.add(egui::Label::new(job).truncate());
@@ -189,7 +195,7 @@ impl StoryApp {
     }
 
     pub fn status_bar(&mut self, ui: &mut Ui) {
-        Panel::bottom("status").exact_size(28.0).frame(bar(theme::BACKGROUND)).show_separator_line(false).show(ui, |ui| {
+        Panel::bottom("status").exact_size(28.0).frame(bar(theme::background())).show_separator_line(false).show(ui, |ui| {
             ui.horizontal_centered(|ui| {
                 let ctx = ui.ctx().clone();
                 let mut pct = self.zoom as f64 * 72.0 / 96.0 * 100.0;
@@ -206,7 +212,7 @@ impl StoryApp {
                 if self.icon_button(ui, "chevron-left", 14.0, false, tr("Page précédente")).clicked() {
                     self.run(&ctx, Cmd::PrevPage);
                 }
-                ui.label(RichText::new(tf!("Page {n} / {total}", n = self.current_page + 1, total = n)).color(theme::MUTED));
+                ui.label(RichText::new(tf!("Page {n} / {total}", n = self.current_page + 1, total = n)).color(theme::muted()));
                 if self.icon_button(ui, "chevron-right", 14.0, false, tr("Page suivante")).clicked() {
                     self.run(&ctx, Cmd::NextPage);
                 }
@@ -226,14 +232,21 @@ impl StoryApp {
                 if b + t > 0 {
                     ui.add_space(8.0);
                     let (r, resp) = ui.allocate_exact_size(vec2(14.0, 14.0), Sense::hover());
-                    self.icons.paint(ui.painter(), "sc-warn", r.center(), 13.0, theme::WARN);
-                    ui.label(RichText::new(tn!(b + t, "{n} champ sans place", "{n} champs sans place")).color(theme::WARN));
+                    self.icons.paint(ui.painter(), "sc-warn", r.center(), 13.0, theme::warn());
+                    ui.label(RichText::new(tn!(b + t, "{n} champ sans place", "{n} champs sans place")).color(theme::warn()));
                     resp.on_hover_text(tr("Réduis le nombre de cases par page ou masque des champs."));
                 }
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                     let on = self.settings.snap;
                     if self.icon_button(ui, "sc-magnet", 13.0, on, commands::label(&Cmd::ToggleSnap)).clicked() {
                         self.run(&ctx, Cmd::ToggleSnap);
+                    }
+                    let g = self.settings.guides;
+                    let on = g.thirds || g.center || g.safe || g.vertical || self.settings.ghost;
+                    let b = self.icon_button(ui, "sc-guides", 13.0, on, tr("Repères de composition et calque fantôme"));
+                    egui::Popup::menu(&b).close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside).show(|ui| self.guides_menu(ui));
+                    if self.icon_button(ui, "layout-grid", 13.0, self.grid, commands::label(&Cmd::ToggleGrid)).clicked() {
+                        self.run(&ctx, Cmd::ToggleGrid);
                     }
                     ui.add_space(6.0);
                     let state = if !self.dirty {
@@ -262,8 +275,8 @@ impl StoryApp {
         let pos = egui::pos2(self.canvas_rect.center().x - width / 2.0, y);
         egui::Area::new(egui::Id::unique("task-bar")).order(egui::Order::Middle).fixed_pos(pos).show(ui.ctx(), |ui| {
             Frame::new()
-                .fill(theme::PANEL)
-                .stroke(Stroke::new(1.0, theme::CONTROL_EDGE))
+                .fill(theme::panel())
+                .stroke(Stroke::new(1.0, theme::control_edge()))
                 .corner_radius(8.0)
                 .inner_margin(Margin::symmetric(6, 3))
                 .shadow(ui.visuals().popup_shadow)
@@ -295,7 +308,7 @@ impl StoryApp {
         let item = |c: Cmd| Entry::Item { label: commands::label(&c).into(), cmd: c, checked: None };
         let mut v = Vec::new();
         if self.selection.is_empty() {
-            v.extend([item(Cmd::Paste), item(Cmd::SelectAll), Entry::Sep, item(Cmd::ImportImage), Entry::Sep, item(Cmd::AddShot), item(Cmd::DuplicateShot), item(Cmd::DeleteShot)]);
+            v.extend([item(Cmd::Paste), item(Cmd::SelectAll), Entry::Sep, item(Cmd::ImportImage), item(Cmd::ImportImages), Entry::Sep, item(Cmd::AddShot), item(Cmd::DuplicateShot), item(Cmd::DeleteShot)]);
         } else {
             v.extend([item(Cmd::Cut), item(Cmd::Copy), item(Cmd::Paste), item(Cmd::Duplicate), item(Cmd::Delete), Entry::Sep]);
             v.extend([item(Cmd::Group), item(Cmd::Ungroup), Entry::Sep]);

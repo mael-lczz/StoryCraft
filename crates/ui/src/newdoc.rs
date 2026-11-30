@@ -93,8 +93,13 @@ impl StoryApp {
 
     fn newdoc_templates(&mut self, ui: &mut Ui, d: &mut NewDoc) -> bool {
         let mut create = false;
-        let builtin = self.templates.len() - self.user_templates.len();
-        for (title, range) in [(tr("Modèles"), 0..builtin), (tr("Mes modèles"), builtin..self.templates.len())] {
+        let some = |keep: &dyn Fn(&Template) -> bool| self.templates.iter().enumerate().filter(|(_, t)| keep(t)).map(|(i, _)| i).collect::<Vec<_>>();
+        let groups = [
+            (tr("Par usage"), some(&|t| t.by_use())),
+            (tr("Mises en page"), some(&|t| t.builtin() && !t.by_use())),
+            (tr("Mes modèles"), some(&|t| !t.builtin())),
+        ];
+        for (title, range) in groups {
             if range.is_empty() {
                 continue;
             }
@@ -105,11 +110,11 @@ impl StoryApp {
                     let (name, setup) = (self.templates[i].name.clone(), &self.templates[i].setup);
                     let (r, resp) = ui.allocate_exact_size(vec2(114.0, 128.0), Sense::click());
                     let on = d.template == Some(i);
-                    let bg = if on { theme::SELECTED } else if resp.hovered() { theme::HOVER } else { theme::SUNKEN };
-                    ui.painter().rect(r, 7.0, bg, Stroke::new(1.0, if on { theme::ACCENT } else { theme::DIVIDER }), egui::StrokeKind::Inside);
+                    let bg = if on { theme::selected() } else if resp.hovered() { theme::hover() } else { theme::sunken() };
+                    ui.painter().rect(r, 7.0, bg, Stroke::new(1.0, if on { theme::accent() } else { theme::divider() }), egui::StrokeKind::Inside);
                     crate::home::page_icon(ui, egui::Rect::from_center_size(r.center() - vec2(0.0, 16.0), vec2(76.0, 78.0)), setup);
                     let lr = egui::Rect::from_min_max(pos2(r.min.x + 4.0, r.max.y - 36.0), r.max - vec2(4.0, 4.0));
-                    text_rows(ui, lr, &name, 11.5, theme::TEXT, Align2::CENTER_CENTER, 2);
+                    text_rows(ui, lr, &name, 11.5, theme::text(), Align2::CENTER_CENTER, 2);
                     let l = tf!("Modèle {nom}", nom = name);
                     resp.widget_info(|| egui::WidgetInfo::selected(egui::Role::RadioButton, true, on, &l));
                     if resp.clicked() {
@@ -124,7 +129,7 @@ impl StoryApp {
     }
 
     fn newdoc_preview(&mut self, ui: &mut Ui, d: &NewDoc, r: egui::Rect) {
-        ui.painter().rect_filled(r, 7.0, theme::CANVAS);
+        ui.painter().rect_filled(r, 7.0, theme::canvas());
         let mut p = d.project();
         let pages = p.page_count();
         if p.title.is_empty() {
@@ -155,7 +160,7 @@ impl StoryApp {
             format!("{shots}  ·  {}", tn!(pages, "{n} page", "{n} pages"))
         };
         let nr = egui::Rect::from_min_max(pos2(r.min.x + 8.0, r.max.y - 26.0), r.max - vec2(8.0, 4.0));
-        text_in(ui, nr, &note, 11.5, if b + t > 0 { theme::WARN } else { theme::FAINT }, Align2::CENTER_CENTER);
+        text_in(ui, nr, &note, 11.5, if b + t > 0 { theme::warn() } else { theme::faint() }, Align2::CENTER_CENTER);
     }
 
     fn newdoc_options(&mut self, ui: &mut Ui, d: &mut NewDoc) {
@@ -166,7 +171,14 @@ impl StoryApp {
             d.setup.translate(d.lang, l);
             d.lang = l;
         }
-        section(ui, tr("Page A4"));
+        section(ui, tr("Format de page"));
+        ui.horizontal_wrapped(|ui| {
+            for f in PageFormat::ALL {
+                if ui.selectable_label(d.setup.page == f, f.label()).clicked() {
+                    d.setup.page = f;
+                }
+            }
+        });
         ui.horizontal(|ui| {
             for o in [Orientation::Portrait, Orientation::Landscape] {
                 if ui.selectable_label(d.setup.orientation == o, label(&Cmd::Orientation(o))).clicked() {
@@ -183,7 +195,7 @@ impl StoryApp {
             }
         });
         ui.horizontal(|ui| {
-            ui.label(RichText::new(tr("Personnalisé")).color(theme::FAINT));
+            ui.label(RichText::new(tr("Personnalisé")).color(theme::faint()));
             ui.add(DragValue::new(&mut d.setup.ratio.w).speed(0.02).range(0.1..=10000.0).max_decimals(2));
             ui.label(":");
             ui.add(DragValue::new(&mut d.setup.ratio.h).speed(0.02).range(0.1..=10000.0).max_decimals(2));

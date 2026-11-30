@@ -290,3 +290,62 @@ fn outils_en_anglais() {
     .join()
     .unwrap();
 }
+
+/// Outils de la V0.3.
+#[test]
+fn nouveautes_v03() {
+    let mut s = server();
+    let d = dir("v03");
+    let r = call(&mut s, "new_project", json!({"title": "Nuit", "page_format": "a3", "palette": ["#ff0000", "#00ff00", "#ff0000"], "subtitle": "Teaser", "shots": [
+        {"duration": "2", "status": "approved", "sequence": "Rue", "values": {"action": "Paul entre"}},
+        {"values": {"action": "Paul sort"}},
+    ]}));
+    assert_eq!((r["page_format"].as_str(), r["palette"].as_array().unwrap().len(), r["subtitle"].as_str()), (Some("a3"), 2, Some("Teaser")));
+    assert_eq!(r["shots"][0]["status"], "approved");
+    let ids: Vec<u64> = r["shots"].as_array().unwrap().iter().map(|x| x["shot_id"].as_u64().unwrap()).collect();
+    assert_eq!(call(&mut s, "set_layout", json!({"page_format": "screen", "orientation": "landscape"}))["page_format"], "screen");
+    assert!(try_call(&mut s, "set_layout", json!({"palette": ["rouge"]})).is_err());
+    call(&mut s, "update_shots", json!({"shots": [{"shot_id": ids[1], "status": "done"}]}));
+    // Opacité.
+    let r = call(&mut s, "draw", json!({"shot_id": ids[0], "items": [{"type": "rect", "x": 10, "y": 10, "w": 200, "h": 100, "fill": "#ff0000", "opacity": 0.4}]}));
+    let id = r["items"][0]["id"].as_u64().unwrap();
+    assert_eq!(call(&mut s, "get_shot", json!({"shot_id": ids[0]}))["items"][0]["opacity"], 0.4);
+    call(&mut s, "update_items", json!({"shot_id": ids[0], "items": [{"id": id, "opacity": 1}]}));
+    assert!(call(&mut s, "get_shot", json!({"shot_id": ids[0]}))["items"][0].get("opacity").is_none());
+    // Rechercher et remplacer.
+    let r = call(&mut s, "find_replace", json!({"find": "paul"}));
+    assert_eq!((r["matches"].as_u64(), r["found"][0]["field"].as_str()), (Some(2), Some("action")));
+    assert_eq!(call(&mut s, "find_replace", json!({"find": "Paul", "replace": "Léa", "case_sensitive": true}))["replaced"], 2);
+    assert_eq!(call(&mut s, "find_replace", json!({"find": "Paul"}))["matches"], 0);
+    assert!(try_call(&mut s, "find_replace", json!({"find": ""})).is_err());
+    // Exports.
+    for ext in ["fcpxml", "edl"] {
+        let p = d.join(format!("Nuit.{ext}"));
+        let r = call(&mut s, "export_timeline", json!({"path": p, "fps": 23.976, "width": 320, "overwrite": ext == "edl"}));
+        assert_eq!((r["shots"].as_u64(), r["shots_without_duration"].as_u64()), (Some(2), Some(1)));
+        assert!(p.exists());
+    }
+    assert!(try_call(&mut s, "export_timeline", json!({"path": d.join("Nuit.fcpxml"), "width": 320})).is_err(), "images déjà là");
+    assert!(try_call(&mut s, "export_timeline", json!({"path": d.join("x.fcpxml"), "fps": 12})).is_err());
+    call(&mut s, "export_pdf", json!({"path": d.join("pres.pdf"), "presentation": true}));
+    assert!(std::fs::read(d.join("pres.pdf")).unwrap().starts_with(b"%PDF"));
+    // Imports.
+    let csv = d.join("plans.csv");
+    call(&mut s, "export_csv", json!({"path": csv}));
+    let r = call(&mut s, "import_csv", json!({"path": csv, "position": 0}));
+    assert_eq!((r["shots"].as_array().unwrap().len(), r["new_fields"].as_array().unwrap().len()), (2, 0));
+    let png = d.join("a.png");
+    std::fs::write(&png, tiny_png(16, 9)).unwrap();
+    assert_eq!(call(&mut s, "import_images", json!({"paths": [png, png]}))["shots"].as_array().unwrap().len(), 2);
+    let file = d.join("source.storycraft");
+    call(&mut s, "save_project", json!({"path": file}));
+    call(&mut s, "new_project", json!({"title": "Autre"}));
+    let r = call(&mut s, "import_shots", json!({"path": file}));
+    assert_eq!(r["shots"].as_array().unwrap().len(), 6);
+    let p = call(&mut s, "get_project", json!({}));
+    assert_eq!((p["shots"].as_array().unwrap().len(), p["sequences"].as_array().unwrap().len()), (6, 2));
+    assert!(p["shots"].as_array().unwrap().iter().any(|x| x["status"] == "done"));
+    assert!(try_call(&mut s, "import_shots", json!({"path": file, "shot_ids": [9999]})).is_err());
+    call(&mut s, "undo", json!({}));
+    assert_eq!(call(&mut s, "get_project", json!({}))["shots"].as_array().unwrap().len(), 2);
+}

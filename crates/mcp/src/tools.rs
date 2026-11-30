@@ -8,7 +8,8 @@ use std::path::{Path, PathBuf};
 use storycraft_core::scene::Scene;
 use storycraft_core::*;
 use storycraft_core::export::{self, ImageKind};
-use storycraft_core::{i18n, page, paint, presets, raster, store, tf, tn};
+use storycraft_core::search::{self, Query};
+use storycraft_core::{i18n, import, page, paint, presets, raster, store, tf, timeline, tn};
 
 #[derive(Clone, Debug)]
 pub enum Content {
@@ -68,12 +69,17 @@ pub fn definitions() -> Value {
         "number": s(tr("Numéro affiché. Absent ou vide : numérotation automatique.")),
         "duration": s(tr("Durée : « 3 », « 2,5 s », « 1:20 », « 1 min 5 s ».")),
         "sequence": s(tr("Nom de la séquence du plan, créée au besoin. Vide : aucune. Absent : celle du plan précédent pour un nouveau plan, inchangée sinon.")),
+        "status": {"type": "string", "enum": ["todo", "approved", "done"], "description": tr("Avancement : à faire, validé ou tourné.")},
         "values": {"type": "object", "description": tr("Champs du plan, par identifiant ou libellé (action, texte, voix, musique, sfx, transition, valeur, hauteur, mouvement, focale, raccord, ou ceux de get_project). Une valeur vide efface le champ."), "additionalProperties": {"type": "string"}},
     });
     let setup = json!({
         "title": s(tr("Titre du projet, en tête de chaque page.")),
         "template": s(tr("Nom d'un modèle (voir list_templates) ; les autres réglages s'appliquent par-dessus.")),
+        "page_format": {"type": "string", "enum": ["a4", "a3", "letter", "screen"], "description": tr("Format de page ; screen : 16:9, à lire à l'écran.")},
         "orientation": {"type": "string", "enum": ["portrait", "landscape"]},
+        "palette": {"type": "array", "items": {"type": "string"}, "description": tr("Couleurs du projet, « #rrggbb » ; remplace la palette.")},
+        "subtitle": s(tr("Couverture du PDF de présentation : sous-titre.")),
+        "credits": s(tr("Couverture du PDF de présentation : client, équipe, date, une ligne par information.")),
         "ratio": s(tr("Ratio de l'image : « 16:9 », « 9:16 », « 4:3 », « 1:1 », « 4:5 », « 2.39:1 » ou autre « largeur:hauteur ».")),
         "per_page": {"type": "integer", "enum": PER_PAGE, "description": tr("Cases par page.")},
         "language": {"type": "string", "enum": Lang::all().map(Lang::code).collect::<Vec<_>>(), "description": tr("Langue du projet : pages et champs d'origine. Les textes de l'utilisateur ne sont pas traduits.")},
@@ -85,6 +91,7 @@ pub fn definitions() -> Value {
         "dash": {"type": "array", "items": {"type": "number"}, "description": tr("[tiret, espace], ou [] pour un trait plein.")},
         "arrow_start": b(tr("Pointe de flèche au début.")),
         "arrow_end": b(tr("Pointe de flèche à la fin.")),
+        "opacity": n(tr("Opacité de l'objet, de 0 à 1 ; un groupe s'estompe d'un bloc.")),
     });
     let item = merge(
         json!({
@@ -159,7 +166,23 @@ pub fn definitions() -> Value {
         tool("new_project", tr("Nouveau projet"), Edit, tr("Crée un projet et l'affiche. Refusé si le projet ouvert a des modifications jamais enregistrées."), merge(setup.clone(), &json!({"shots": list(shot.clone(), &[], tr("Plans du projet, dans l'ordre."))})), &[]),
         tool("open_project", tr("Ouvrir un projet"), Edit, tr("Ouvre un fichier .storycraft. Refusé si le projet ouvert a des modifications jamais enregistrées."), json!({"path": file("storycraft")}), &["path"]),
         tool("save_project", tr("Enregistrer"), Edit, tr("Enregistre le projet, dans son fichier si path est absent."), json!({"path": file("storycraft"), "overwrite": overwrite}), &[]),
-        tool("export_pdf", tr("Exporter en PDF"), Edit, tr("Exporte les pages en PDF vectoriel."), json!({"path": file("pdf"), "pages": s(tr("Pages à exporter : « 1-3, 5 » ; toutes si absent.")), "overwrite": overwrite}), &["path"]),
+        tool("export_pdf", tr("Exporter en PDF"), Edit, tr("Exporte les pages en PDF vectoriel."), json!({"path": file("pdf"), "pages": s(tr("Pages à exporter : « 1-3, 5 » ; toutes si absent.")), "presentation": b(tr("PDF de présentation : couverture, logo et champs techniques masqués.")), "overwrite": overwrite}), &["path"]),
+        tool("export_timeline", tr("Exporter une timeline"), Edit, tr("Écrit une timeline pour DaVinci Resolve (.fcpxml conseillé, ou .edl) et une image PNG par plan dans un dossier voisin. Les séquences deviennent des marqueurs."), json!({
+            "path": s(tr("Chemin absolu (ou ~/…) du fichier .fcpxml ou .edl.")),
+            "fps": n(tr("Cadence : 23.976, 24, 25 (par défaut), 29.97, 30, 50, 59.94 ou 60.")),
+            "default_duration": n(tr("Durée, en secondes, des plans qui n'en ont pas (3 par défaut).")),
+            "width": int(tr("Largeur en pixels (1920 par défaut, 8192 au plus).")),
+            "overwrite": overwrite,
+        }), &["path"]),
+        tool("import_csv", tr("Importer un découpage"), Edit, tr("Ajoute les plans d'un découpage technique CSV : mêmes colonnes que export_csv, en français ou en anglais ; une colonne inconnue devient un champ."), json!({"path": s(tr("Chemin absolu (ou ~/…) du fichier .csv.")), "position": int(tr("Rang du premier plan ajouté, à partir de 0 ; à la fin si absent."))}), &["path"]),
+        tool("import_images", tr("Importer des images"), Edit, tr("Ajoute un plan par image, dans l'ordre donné."), json!({"paths": {"type": "array", "items": {"type": "string"}, "description": tr("Chemins absolus (ou ~/…) des images.")}, "position": int(tr("Rang du premier plan ajouté, à partir de 0 ; à la fin si absent."))}), &["paths"]),
+        tool("import_shots", tr("Copier des plans d'un autre projet"), Edit, tr("Copie des plans d'un fichier .storycraft, avec dessins, images, champs et séquences."), json!({"path": file("storycraft"), "shot_ids": {"type": "array", "items": {"type": "integer"}, "description": tr("Plans de ce fichier à copier ; tous si absent.")}, "position": int(tr("Rang du premier plan ajouté, à partir de 0 ; à la fin si absent."))}), &["path"]),
+        tool("find_replace", tr("Rechercher et remplacer"), Edit, tr("Cherche un texte dans le titre, les séquences, les durées, tous les champs et les textes dessinés ; le remplace si replace est donné."), json!({
+            "find": s(tr("Texte cherché.")),
+            "replace": s(tr("Texte de remplacement ; absent : recherche seule. Vide : efface.")),
+            "case_sensitive": b(tr("Respecte la casse.")),
+            "whole_word": b(tr("Mots entiers seulement.")),
+        }), &["find"]),
         tool("export_images", tr("Exporter les plans en images"), Edit, tr("Enregistre une image PNG ou JPG par plan, sans la page ni les champs, dans un dossier."), json!({
             "folder": s(tr("Chemin absolu (ou ~/…) du dossier, créé au besoin.")),
             "format": {"type": "string", "enum": ["png", "jpg"], "description": tr("png par défaut.")},
@@ -226,6 +249,7 @@ struct ShotArgs {
     #[serde(deserialize_with = "loose")]
     duration: Option<String>,
     sequence: Option<String>,
+    status: Option<Status>,
     values: Map<String, Value>,
 }
 
@@ -234,6 +258,10 @@ struct ShotArgs {
 struct SetupArgs {
     title: Option<String>,
     template: Option<String>,
+    page_format: Option<PageFormat>,
+    palette: Option<Vec<String>>,
+    subtitle: Option<String>,
+    credits: Option<String>,
     orientation: Option<Orientation>,
     ratio: Option<String>,
     per_page: Option<u8>,
@@ -247,6 +275,8 @@ struct FileArgs {
     path: Option<String>,
     /// export_pdf.
     pages: Option<String>,
+    #[serde(default)]
+    presentation: bool,
     /// export_csv.
     separator: Option<char>,
     #[serde(default)]
@@ -275,6 +305,7 @@ struct StyleArgs {
     dash: Option<Vec<f64>>,
     arrow_start: Option<bool>,
     arrow_end: Option<bool>,
+    opacity: Option<f64>,
 }
 
 // `flatten` interdit `deny_unknown_fields` : `known` vérifie les noms.
@@ -421,6 +452,9 @@ fn fill_shot(p: &mut Project, i: usize, a: &ShotArgs) -> Res<()> {
         }
         p.shots[i].duree = d.trim().into();
     }
+    if let Some(s) = a.status {
+        p.shots[i].status = s;
+    }
     for (k, v) in &a.values {
         let id = find_field(&p.setup, k)?;
         let v = text_of(v).ok_or_else(|| tf!("Texte attendu pour le champ « {k} ».", k = k))?;
@@ -462,8 +496,22 @@ fn apply_setup(p: &mut Project, a: &SetupArgs) -> Res<()> {
         }
         p.setup.per_page = n;
     }
+    if let Some(f) = a.page_format {
+        p.setup.page = f;
+    }
     if let Some(o) = a.orientation {
         p.setup.orientation = o;
+    }
+    if let Some(list) = &a.palette {
+        p.palette = list.iter().map(|c| color(c)?.ok_or_else(|| tf!("Couleur invalide : « {s} » (attendu : #rrggbb, #rrggbbaa ou none).", s = c))).collect::<Res<_>>()?;
+        let mut seen = Vec::new();
+        p.palette.retain(|c| !seen.contains(c) && { seen.push(*c); true });
+    }
+    if let Some(t) = &a.subtitle {
+        p.cover.subtitle = t.trim().into();
+    }
+    if let Some(t) = &a.credits {
+        p.cover.credits = t.trim().into();
     }
     if let Some(t) = &a.title {
         p.title = t.trim().into();
@@ -479,7 +527,7 @@ fn round(v: f64) -> f64 {
 
 fn shot_json(p: &Project, i: usize) -> Value {
     let s = &p.shots[i];
-    let mut v = json!({"shot_id": s.id, "number": p.shot_number(i), "position": i, "duration": s.duree, "values": s.values, "items": s.items.len()});
+    let mut v = json!({"shot_id": s.id, "number": p.shot_number(i), "position": i, "duration": s.duree, "status": s.status, "values": s.values, "items": s.items.len()});
     if let Some(r) = p.sequence_rank(i) {
         v["sequence"] = p.sequences[r].name.clone().into();
     }
@@ -519,6 +567,9 @@ fn node_json(n: &Node) -> Value {
     }
     if n.rot != 0.0 {
         o.insert("rotate".into(), round(n.rot.to_degrees()).into());
+    }
+    if n.opacity != 1.0 {
+        o.insert("opacity".into(), ((n.opacity * 1000.0).round() / 1000.0).into());
     }
     if !n.visible {
         o.insert("visible".into(), false.into());
@@ -569,6 +620,10 @@ fn project_json(h: &dyn Host) -> Value {
         "title": p.title,
         "path": h.path(),
         "unsaved_changes": h.unsaved(),
+        "page_format": p.setup.page,
+        "palette": p.palette,
+        "subtitle": p.cover.subtitle,
+        "credits": p.cover.credits,
         "orientation": p.setup.orientation,
         "ratio": p.setup.ratio.label(),
         "per_page": p.setup.per_page,
@@ -630,6 +685,9 @@ fn restyle(n: &mut Node, s: &StyleArgs) -> Res<()> {
     }
     if s.arrow_start.is_some() || s.arrow_end.is_some() {
         paint::set_heads(n, s.arrow_start, s.arrow_end);
+    }
+    if let Some(o) = s.opacity {
+        n.opacity = if o.is_finite() { o.clamp(0.0, 1.0) } else { 1.0 };
     }
     Ok(())
 }
@@ -876,7 +934,7 @@ pub fn call(h: &mut dyn Host, name: &str, args: &Value) -> Res<Reply> {
             parse::<Nothing>(args)?;
             let list: Vec<Value> = templates()
                 .iter()
-                .map(|t| json!({"name": fold_spaces(&t.name), "orientation": t.setup.orientation, "ratio": t.setup.ratio.label(), "per_page": t.setup.per_page,
+                .map(|t| json!({"name": fold_spaces(&t.name), "page_format": t.setup.page, "orientation": t.setup.orientation, "ratio": t.setup.ratio.label(), "per_page": t.setup.per_page,
                     "fields": t.setup.fields.iter().filter(|f| f.visible).map(|f| &f.id).collect::<Vec<_>>()}))
                 .collect();
             one(json!({"templates": list}))
@@ -989,7 +1047,8 @@ pub fn call(h: &mut dyn Host, name: &str, args: &Value) -> Res<Reply> {
             let pages = export::parse_pages(a.pages.as_deref().unwrap_or_default(), p.page_count())
                 .ok_or_else(|| tf!("Pages entre 1 et {n} attendues.", n = p.page_count()))?;
             may_write(&path, a.overwrite)?;
-            store::write_atomic(&path, &page::export_pdf_pages(p, assets, &pages)?)?;
+            let data = if a.presentation { page::export_presentation(p, assets, &pages, &Default::default())? } else { page::export_pdf_pages(p, assets, &pages)? };
+            store::write_atomic(&path, &data)?;
             one(json!({"exported": path, "pages": pages.len(), "overflowing_texts": overflows(p, assets)}))
         }
         "export_csv" => {
@@ -1035,6 +1094,135 @@ pub fn call(h: &mut dyn Host, name: &str, args: &Value) -> Res<Reply> {
             }
             one(json!({"exported": files.iter().map(|f| &f.1).collect::<Vec<_>>()}))
         }
+        "export_timeline" => {
+            #[derive(Deserialize)]
+            #[serde(deny_unknown_fields)]
+            struct A {
+                path: String,
+                fps: Option<f64>,
+                default_duration: Option<f64>,
+                width: Option<u32>,
+                #[serde(default)]
+                overwrite: bool,
+            }
+            let a: A = parse(args)?;
+            let kind = if a.path.to_lowercase().ends_with(".edl") { timeline::Kind::Edl } else { timeline::Kind::Fcpxml };
+            let path = expand(&a.path, kind.ext())?;
+            let rate = match a.fps {
+                None => timeline::Rate::DEFAULT,
+                Some(v) => timeline::Rate::parse(v).ok_or_else(|| tf!("Cadence inconnue : {v}.", v = v))?,
+            };
+            let fallback = a.default_duration.unwrap_or(3.0);
+            if !(fallback > 0.0 && fallback <= 3600.0) {
+                return Err(tr("default_duration doit être entre 0 et 3600.").into());
+            }
+            let o = timeline::Options { kind, rate, fallback, width: a.width.unwrap_or(1920).clamp(64, export::MAX_PX as u32) };
+            let (p, assets) = h.doc().ok_or(no_project())?;
+            for f in timeline::files(p, &path, &o) {
+                may_write(&f, a.overwrite)?;
+            }
+            let n = timeline::export(p, assets, &path, &o)?;
+            one(json!({"exported": path, "images": timeline::image_dir(&path), "shots": n, "shots_without_duration": timeline::missing_durations(p)}))
+        }
+        "import_csv" | "import_images" | "import_shots" => {
+            #[derive(Deserialize)]
+            #[serde(deny_unknown_fields)]
+            struct A {
+                path: Option<String>,
+                paths: Option<Vec<String>>,
+                shot_ids: Option<Vec<u64>>,
+                position: Option<usize>,
+            }
+            let a: A = parse(args)?;
+            let at = a.position.unwrap_or(usize::MAX);
+            let path = || expand(a.path.as_deref().ok_or(tr("« path » manque."))?, if name == "import_shots" { store::EXT } else { "" });
+            let read = |p: &Path| std::fs::read(p).map_err(|e| tf!("Lecture de « {f} » impossible : {e}", f = p.display(), e = e));
+            let done = |p: &Project, r: import::Report| {
+                let list: Vec<Value> = r.shots.iter().filter_map(|id| p.shot_index(*id)).map(|i| json!({"shot_id": p.shots[i].id, "number": p.shot_number(i)})).collect();
+                json!({"shots": list, "new_fields": r.fields})
+            };
+            match name {
+                "import_csv" => {
+                    let t = import::parse_csv(&read(&path()?)?)?;
+                    edit(h, tr("découpage importé"), |p, _| {
+                        let r = import::apply_csv(p, &t, at);
+                        Ok(done(p, r))
+                    })
+                }
+                "import_shots" => {
+                    let (src, from) = store::load(&path()?)?;
+                    let ids = match a.shot_ids {
+                        Some(ids) => ids.into_iter().map(|id| find_shot(&src, id).map(|_| id)).collect::<Res<Vec<_>>>()?,
+                        None => src.shots.iter().map(|s| s.id).collect(),
+                    };
+                    edit(h, tr("plans copiés d'un autre projet"), |p, assets| {
+                        let r = import::paste(p, assets, &import::extract(&src, &ids), &from, at);
+                        Ok(done(p, r))
+                    })
+                }
+                _ => {
+                    let files = a.paths.filter(|v| !v.is_empty()).ok_or(tr("« paths » est vide."))?;
+                    let data: Vec<(String, Vec<u8>)> = files
+                        .iter()
+                        .map(|f| {
+                            let f = expand(f, "")?;
+                            Ok((f.file_stem().unwrap_or_default().to_string_lossy().into_owned(), read(&f)?))
+                        })
+                        .collect::<Res<_>>()?;
+                    edit(h, tr("images importées"), |p, assets| {
+                        if p.shots.iter().all(Shot::is_blank) {
+                            p.shots.clear();
+                            p.sequences.clear();
+                        }
+                        let at = at.min(p.shots.len());
+                        let mut r = import::Report::default();
+                        for (k, (stem, bytes)) in data.iter().enumerate() {
+                            let key = assets.import(bytes)?;
+                            let img = assets.get(&key).ok_or(tr("image illisible"))?;
+                            let (w, hh) = (img.w as f64, img.h as f64);
+                            let mut i = ImageBody { asset: key, w, h: hh, m: Affine::IDENTITY, crop: Rect::new(0.0, 0.0, w, hh) };
+                            cover(&mut i, p.frame_rect());
+                            let mut nodes = vec![Node::new(if stem.is_empty() { tr("Image").to_string() } else { stem.clone() }, Kind::Image(i))];
+                            adopt(p, &mut nodes);
+                            let id = p.add_shot(at + k);
+                            p.shots[at + k].items = nodes;
+                            r.shots.push(id);
+                        }
+                        Ok(done(p, r))
+                    })
+                }
+            }
+        }
+        "find_replace" => {
+            #[derive(Deserialize)]
+            #[serde(deny_unknown_fields)]
+            struct A {
+                find: String,
+                replace: Option<String>,
+                #[serde(default)]
+                case_sensitive: bool,
+                #[serde(default)]
+                whole_word: bool,
+            }
+            let a: A = parse(args)?;
+            let q = Query { text: a.find, case: a.case_sensitive, word: a.whole_word };
+            if q.text.is_empty() {
+                return Err(tr("« find » est vide.").into());
+            }
+            let (p, _) = h.doc().ok_or(no_project())?;
+            let hits = search::find(p, &q);
+            let list: Vec<Value> = hits.iter().take(200).map(|x| spot_json(&x.spot, &x.text)).collect();
+            match a.replace {
+                Some(with) if !hits.is_empty() => {
+                    let n = hits.len();
+                    edit(h, &tn!(n, "{n} texte remplacé", "{n} textes remplacés"), |p, _| {
+                        let n = search::replace(p, &q, &with, None);
+                        Ok(json!({"replaced": n, "before": list}))
+                    })
+                }
+                _ => one(json!({"matches": hits.len(), "found": list})),
+            }
+        }
         "set_sequences" => {
             #[derive(Deserialize)]
             #[serde(deny_unknown_fields)]
@@ -1078,7 +1266,7 @@ pub fn call(h: &mut dyn Host, name: &str, args: &Value) -> Res<Reply> {
             }
             edit(h, tr("mise en page modifiée"), |p, _| {
                 apply_setup(p, &a)?;
-                Ok(json!({"orientation": p.setup.orientation, "ratio": p.setup.ratio.label(), "per_page": p.setup.per_page, "pages": p.page_count(), "frame_height": round(p.frame_h())}))
+                Ok(json!({"page_format": p.setup.page, "orientation": p.setup.orientation, "ratio": p.setup.ratio.label(), "per_page": p.setup.per_page, "pages": p.page_count(), "frame_height": round(p.frame_h())}))
             })
         }
         "set_fields" => {
@@ -1278,6 +1466,23 @@ pub fn call(h: &mut dyn Host, name: &str, args: &Value) -> Res<Reply> {
         }
         _ => Err(tf!("Outil inconnu : {nom}", nom = name)),
     }
+}
+
+/// Endroit d'un texte trouvé.
+fn spot_json(s: &search::Spot, text: &str) -> Value {
+    use search::Spot::*;
+    let mut v = match s {
+        Title => json!({"field": "title"}),
+        Subtitle => json!({"field": "subtitle"}),
+        Credits => json!({"field": "credits"}),
+        Sequence(_) => json!({"field": "sequence"}),
+        Number(id) => json!({"shot_id": id, "field": "number"}),
+        Duration(id) => json!({"shot_id": id, "field": "duration"}),
+        Field(id, f) => json!({"shot_id": id, "field": f}),
+        Drawn(id, node) => json!({"shot_id": id, "item": node}),
+    };
+    v["text"] = text.into();
+    v
 }
 
 fn missing(id: u64) -> String {

@@ -1,27 +1,31 @@
 # StoryCraft
 
-**Vector storyboards on A4 pages, offline, no account.**
+**Vector storyboards, ready to print or present, offline, no account.**
 
 StoryCraft is a native desktop app written in Rust (egui). It targets macOS first; the code is meant to build on Windows and Linux too. The interface is in English and French, and other languages can be added.
 
 *[Lire en français](README.fr.md)*
 
-Version 0.2.0. Independent project following the conventions of the ArtCraft suite, not affiliated with ArtCraft.
+Version 0.3.0. Independent project following the conventions of the ArtCraft suite, not affiliated with ArtCraft.
 
 ---
 
 ## What it does
 
 ### Page layout
-- A4 page, portrait or landscape, with 1, 2, 4, 6 or 9 frames per page.
+- A4, A3, US Letter or 16:9 screen page, portrait or landscape, with 1, 2, 4, 6 or 9 frames per page.
 - Image ratio: 16:9, 9:16, 4:3, 1:1, 4:5, 2.39:1 or custom.
 - Project title and page number on every page. An orange triangle flags text that does not fit.
-- Layouts can be saved as templates. The New project window shows templates, a live preview and every option.
+- Templates by use (commercial, music video, vertical social media, short film, interview), and layouts can be saved as templates. The New project window shows templates, a live preview and every option.
 - Each project has its own language (pages and fields), separate from the interface language.
 
 ### Shots and fields
 - Automatic shot number (editable), duration per shot and total duration.
 - Sequences: group shots, number them 1A, 1B…, see the duration of each sequence.
+- Status per shot (to do, approved, filmed), with a color.
+- Grid view of every shot, to reorder them visually.
+- Find and replace in every field, sequences and drawn texts included.
+- Copy shots from one project to another, with their drawings, images, fields and sequences.
 - Select several shots (Shift or Cmd click) to move, duplicate or delete them, or change a field in all of them.
 - Fields under the image: action, text, voice-over, music, SFX, transition.
 - Technical fields: shot size, camera height, movement, focal length, continuity, with suggestions and free input.
@@ -30,13 +34,21 @@ Version 0.2.0. Independent project following the conventions of the ArtCraft sui
 ### Drawing and presets
 - Pen, line, rectangle, ellipse, polygon, text, selection and direct selection.
 - Snapping to the edges and centers of the frame and of other objects, with guides. Align and distribute objects.
-- Image import, with cropping inside the frame.
+- Opacity per object; eyedropper; color palette per project.
+- Composition guides (thirds, safe areas, 9:16 included) and ghost of the previous shot: on screen only, never exported.
+- Image import, with cropping inside the frame; several images at once, one per shot; paste images, text and files from the clipboard.
 - 113 presets to drag into frames: characters, arrows, frames and scenery. They stay editable, and any selection can become a preset of your own.
 
 ### Files
-- `.storycraft` projects, autosave, recovery, recent projects with thumbnails.
+- `.storycraft` projects, autosave with an adjustable delay, recovery, version history, recent projects with thumbnails.
 - Vector PDF export that matches the preview, all pages or a selection.
-- PNG or JPG export of the shots, CSV shot list.
+- Presentation PDF: cover, logo, technical fields hidden.
+- DaVinci Resolve timeline (FCPXML or EDL): one image per shot at its duration, sequences as markers.
+- PNG or JPG export of the shots. CSV shot list, exported and imported.
+
+### Settings
+- Dark or light theme, default folders, customizable keyboard shortcuts, interface language.
+- Update check, off by default. See [Privacy](#privacy).
 
 ### AI agents
 - Built-in MCP server: an AI agent creates, draws and exports a storyboard in the open app, live. See [AI agents (MCP)](#ai-agents-mcp).
@@ -75,17 +87,20 @@ cargo test --workspace
 cargo run --release -p storycraft-core --example export_matrice -- output
 ```
 
-The second command exports about sixty PDFs (portrait, landscape, every ratio, 1 to 9 frames) with their previews. `packaging/verif/pdfcheck.swift` compares them with the macOS PDF engine.
+The second command exports about ninety PDFs (every page format, portrait, landscape, every ratio, 1 to 9 frames) with their previews. `packaging/verif/pdfcheck.swift` compares them with the macOS PDF engine.
 
 ## Getting started
 
 - **Shots**: list on the left, drag to reorder. Click a field on the page to type, Tab to move to the next one.
 - **Presets**: bottom right. Drag one into a frame, or double-click to add it to the active shot. "Save as Preset" keeps a selection under "My presets".
-- **Tools**: selection V, direct selection A, pen P, line \, rectangle M, ellipse L, polygon O, text T, hand H, zoom Z. Double-click to enter a group, a text or an image crop.
+- **Tools**: selection V, direct selection A, pen P, line \, rectangle M, ellipse L, polygon O, text T, eyedropper I, hand H, zoom Z. Double-click to enter a group, a text or an image crop.
 - **Layout**: the "Page" and "Fields" tabs.
 - **Sequences**: select shots in the list, then "Shot › New Sequence…". Double-click its name to rename it, drag it to move all its shots.
 - **Snapping**: the magnet at the bottom right. Hold Cmd (Ctrl) while dragging to suspend it.
-- **Settings**: ⌘, or the gear: languages, defaults, AI agents.
+- **Guides and ghost**: the grid icon at the bottom right, next to the grid view.
+- **Copy shots**: ⌘K, then ⇧⌘K in this project or another. "File › Import" also takes shots from another project, a CSV shot list or several images.
+- **Find and replace**: ⌘F.
+- **Settings**: ⌘, or the gear: theme, languages, saving, shortcuts, defaults, AI agents.
 - **Images**: toolbar icon, or drag a file from the Finder onto a frame.
 
 ## AI agents (MCP)
@@ -116,9 +131,10 @@ For any other agent, "Copy configuration" on that page gives the text to paste i
 | Area | Tools |
 |---|---|
 | Project | `get_project`, `new_project`, `open_project`, `save_project` |
-| Export | `export_pdf`, `export_images`, `export_csv` |
+| Export | `export_pdf`, `export_images`, `export_csv`, `export_timeline` |
+| Import | `import_csv`, `import_images`, `import_shots` |
 | Layout and fields | `list_templates`, `set_layout`, `set_fields` |
-| Shots | `get_shot`, `add_shots`, `update_shots`, `move_shot`, `duplicate_shot`, `delete_shots`, `set_sequences` |
+| Shots | `get_shot`, `add_shots`, `update_shots`, `move_shot`, `duplicate_shot`, `delete_shots`, `set_sequences`, `find_replace` |
 | Drawing | `list_presets`, `draw`, `update_items`, `delete_items` |
 | Checking | `render` (PNG of a shot or a page), `undo` |
 
@@ -127,7 +143,7 @@ For any other agent, "Copy configuration" on that page gives the text to paste i
 - Nothing is written to an agent's settings without your consent (the window or the command below), except to update StoryCraft's own entry if you move the app. The rest of the file is kept.
 - Every change made by the agent to the open project can be undone with ⌘Z.
 - By default, the tools refuse to replace an existing file or a project with unsaved changes that has never been saved.
-- The channel between the agent and the app is local (`127.0.0.1`) and protected by a token. StoryCraft itself sends nothing over the network, but a connected agent reads the open project and may pass it to its AI service.
+- The channel between the agent and the app is local (`127.0.0.1`) and protected by a token. StoryCraft itself sends nothing from your projects over the network, but a connected agent reads the open project and may pass it to its AI service.
 
 ### Command line
 
@@ -148,11 +164,17 @@ For any other agent, "Copy configuration" on that page gives the text to paste i
 | What | Where |
 |---|---|
 | `.storycraft` project | zip: `project.json` + `images/` |
-| Settings, templates, personal presets, recovery | `~/Library/Application Support/StoryCraft` (macOS), `%APPDATA%\StoryCraft` (Windows), `~/.local/share/StoryCraft` (Linux) |
+| Settings, templates, personal presets, recovery, version history | `~/Library/Application Support/StoryCraft` (macOS), `%APPDATA%\StoryCraft` (Windows), `~/.local/share/StoryCraft` (Linux) |
 
-Autosave writes to the project file four seconds after the last change (it can be turned off in the settings). A project that was never saved is copied to `recuperation` and offered at the next launch.
+Autosave writes to the project file four seconds after the last change (the delay can be changed, and autosave turned off, in the settings). A project that was never saved is copied to `recuperation` and offered at the next launch.
 
-A project opened in version 0.2 is saved in a new format that version 0.1 cannot read.
+A version of the project is kept when you save, then every ten minutes of work ("File › Version History…"). The history stays on your computer, outside the project file, and follows the location of that file.
+
+A project opened in version 0.3 is saved in a new format that earlier versions cannot read. Projects from versions 0.1 and 0.2 open as they are.
+
+## Privacy
+
+StoryCraft works offline. Its only network access is the update check, off by default: if you turn it on (once a day) or click "Check Now", the app asks GitHub for the latest version number, with the system's `curl`. The request carries nothing about you or your projects; as with any request, GitHub sees your IP address.
 
 ## Code
 

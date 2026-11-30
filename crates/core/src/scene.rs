@@ -2,7 +2,7 @@
 
 use crate::color::Rgba;
 use crate::fonts::FontId;
-use kurbo::{Affine, BezPath};
+use kurbo::{Affine, BezPath, Rect};
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Stroke {
@@ -21,6 +21,9 @@ pub enum Op {
     Image { asset: String, m: Affine },
     PushClip(BezPath),
     PopClip,
+    /// Ce qui suit, jusqu'à `PopLayer`, est dessiné d'un bloc puis estompé. `bounds` : son étendue sur la page.
+    PushLayer { opacity: f64, bounds: Rect },
+    PopLayer,
 }
 
 #[derive(Clone, Debug, Default)]

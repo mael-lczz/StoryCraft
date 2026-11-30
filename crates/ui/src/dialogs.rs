@@ -1,13 +1,13 @@
 //! Boîtes de dialogue et messages.
 
 use crate::app::StoryApp;
-use crate::commands;
 use crate::state::*;
 use crate::theme;
+use crate::versions::VersionAct;
 use crate::widgets::*;
-use egui::{Align, Color32, Frame, Key, Layout, Margin, Modal, Modifiers, RichText, Stroke, Ui, vec2};
+use egui::{Align, Frame, Key, Layout, Margin, Modal, Modifiers, RichText, Stroke, Ui, vec2};
 use std::time::Duration;
-use storycraft_core::store::Template;
+use storycraft_core::store::{self, Template};
 use storycraft_core::{Project, tf, tr};
 
 enum Act {
@@ -19,24 +19,33 @@ enum Act {
     New(Box<Project>),
     Export(ExportArgs),
     Agents(Vec<(usize, bool)>),
+    Version(VersionAct),
+    ImportShots,
 }
 
 pub fn primary(ui: &mut Ui, label: &str) -> bool {
-    ui.add(egui::Button::new(RichText::new(label).color(Color32::from_gray(20)).font(theme::semibold(13.0))).fill(theme::ACCENT)).clicked()
+    ui.add(egui::Button::new(RichText::new(label).color(theme::on_accent()).font(theme::semibold(13.0))).fill(theme::accent())).clicked()
 }
 
 impl StoryApp {
     pub fn show_dialogs(&mut self, ctx: &egui::Context) {
         let Some(mut d) = self.dialogs.pop() else { return };
         let mut act = None;
-        let frame = Frame::new().fill(theme::PANEL).stroke(Stroke::new(1.0, theme::CONTROL_EDGE)).corner_radius(10.0).inner_margin(Margin::same(18));
-        let (enter, esc) = ctx.input_mut(|i| (i.consume_key(Modifiers::NONE, Key::Enter), i.consume_key(Modifiers::NONE, Key::Escape)));
+        let frame = Frame::new().fill(theme::panel()).stroke(Stroke::new(1.0, theme::control_edge())).corner_radius(10.0).inner_margin(Margin::same(18));
+        // La page des raccourcis reçoit toutes les touches.
+        let (enter, esc) = if self.recording.is_some() {
+            (false, false)
+        } else {
+            ctx.input_mut(|i| (i.consume_key(Modifiers::NONE, Key::Enter), i.consume_key(Modifiers::NONE, Key::Escape)))
+        };
         // Les dialogues ouverts pendant l'affichage passent au-dessus de celui-ci.
         let depth = self.dialogs.len();
         let max = ctx.content_rect().width() - 60.0;
         let width = match d {
             Dialog::NewProject(_) => max.min(1080.0),
-            Dialog::Settings(_) => max.min(760.0),
+            Dialog::Settings(_) | Dialog::ImportShots(_) => max.min(760.0),
+            Dialog::Versions(_) => max.min(820.0),
+            Dialog::Export(_) => 460.0,
             _ => 420.0,
         };
         // Un identifiant par sorte de dialogue : chacun garde sa propre taille.
@@ -111,6 +120,17 @@ impl StoryApp {
                         act = Some(Act::Close);
                     }
                 }
+                Dialog::Versions(list) => {
+                    act = self.versions_body(ui, list).map(Act::Version);
+                }
+                Dialog::ImportShots(picker) => {
+                    let (go, cancel) = self.picker_body(ui, picker, enter);
+                    if go {
+                        act = Some(Act::ImportShots);
+                    } else if cancel {
+                        act = Some(Act::Close);
+                    }
+                }
                 Dialog::Settings(page) => {
                     self.settings_body(ui, page);
                     buttons(ui, &mut |ui| {
@@ -126,34 +146,6 @@ impl StoryApp {
                     } else if cancel {
                         act = Some(Act::Close);
                     }
-                }
-                Dialog::Shortcuts => {
-                    ui.heading(tr("Raccourcis clavier"));
-                    egui::ScrollArea::vertical().max_height(440.0).show(ui, |ui| {
-                        egui::Grid::new("sc").num_columns(2).spacing(vec2(24.0, 3.0)).min_col_width(120.0).show(ui, |ui| {
-                            for t in Tool::ALL {
-                                let (name, _, key, _) = t.info();
-                                ui.label(name);
-                                ui.label(RichText::new(key).color(theme::ACCENT));
-                                ui.end_row();
-                            }
-                            for c in commands::WITH_SHORTCUT {
-                                ui.label(commands::label(c));
-                                ui.label(RichText::new(commands::shortcut_text(c)).color(theme::ACCENT));
-                                ui.end_row();
-                            }
-                            for (n, k) in [(tr("Déplacer la vue"), tr("Espace + glisser")), (tr("Déplacer finement"), tr("Flèches (Maj : ×10)")), (tr("Zoom"), tr("⌘ + molette, pincement"))] {
-                                ui.label(n);
-                                ui.label(RichText::new(k).color(theme::ACCENT));
-                                ui.end_row();
-                            }
-                        });
-                    });
-                    buttons(ui, &mut |ui| {
-                        if primary(ui, tr("OK")) || enter {
-                            act = Some(Act::Close);
-                        }
-                    });
                 }
                 Dialog::Agents(rows) => {
                     ui.heading(tr("Agents IA"));
@@ -202,6 +194,9 @@ impl StoryApp {
                 }
             }
         });
+        if matches!(d, Dialog::Settings(_)) && act.is_some() {
+            self.recording = None;
+        }
         if esc && act.is_none() {
             act = Some(Act::Close);
         }
@@ -211,6 +206,32 @@ impl StoryApp {
             Some(Act::Agents(list)) => {
                 if let Dialog::Agents(rows) = d {
                     self.connect_agents(&rows, &list);
+                }
+            }
+            Some(Act::Version(v)) => {
+                if let Dialog::Versions(list) = d {
+                    match v {
+                        VersionAct::Close => {}
+                        VersionAct::Restore => self.restore_version(*list),
+                        VersionAct::Copy => self.copy_version(*list),
+                        VersionAct::Keep => {
+                            self.keep_version(Duration::ZERO);
+                            self.versions_dialog();
+                        }
+                        VersionAct::Clear => {
+                            self.dialogs.push(Dialog::Confirm {
+                                title: tr("Effacer l'historique de ce projet ?").into(),
+                                text: tr("Toutes ses versions seront définitivement perdues. Le projet lui-même ne change pas.").into(),
+                                ok: tr("Effacer"),
+                                what: ConfirmWhat::Versions,
+                            });
+                        }
+                    }
+                }
+            }
+            Some(Act::ImportShots) => {
+                if let Dialog::ImportShots(p) = d {
+                    self.import_picked(&p);
                 }
             }
             Some(Act::Save(after)) => {
@@ -240,6 +261,19 @@ impl StoryApp {
             Some(Act::Confirm(ConfirmWhat::OverwriteTemplate(n))) => self.save_template(n),
             Some(Act::Confirm(ConfirmWhat::OverwriteImages(dir, a))) => {
                 self.export_images_to(&dir, &a);
+            }
+            Some(Act::Confirm(ConfirmWhat::OverwriteTimeline(p, a))) => {
+                self.export_timeline_to(&p, &a);
+            }
+            Some(Act::Confirm(ConfirmWhat::Versions)) => {
+                if let Some(p) = &self.path {
+                    store::clear_versions(p);
+                }
+            }
+            Some(Act::Confirm(ConfirmWhat::Recoveries)) => {
+                for p in std::mem::take(&mut self.recoveries) {
+                    let _ = std::fs::remove_file(p);
+                }
             }
             Some(Act::Confirm(ConfirmWhat::DeleteFile(p))) => {
                 let _ = std::fs::remove_file(&p);
@@ -272,7 +306,7 @@ impl StoryApp {
         };
         ctx.request_repaint_after(left);
         egui::Area::new(egui::Id::unique("toast")).order(egui::Order::Tooltip).interactable(false).anchor(egui::Align2::CENTER_TOP, vec2(0.0, 50.0)).show(ctx, |ui| {
-            Frame::new().fill(theme::CONTROL).corner_radius(6.0).inner_margin(Margin::symmetric(14, 8)).stroke(Stroke::new(1.0, theme::OUTLINE)).show(ui, |ui| {
+            Frame::new().fill(theme::control()).corner_radius(6.0).inner_margin(Margin::symmetric(14, 8)).stroke(Stroke::new(1.0, theme::outline())).show(ui, |ui| {
                 ui.label(t.as_str());
             });
         });
