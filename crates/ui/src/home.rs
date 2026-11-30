@@ -60,6 +60,7 @@ impl StoryApp {
                 self.run(&ctx, Cmd::Settings);
             }
         });
+        self.updates_offer(ui);
         if !self.recoveries.is_empty() {
             ui.add_space(20.0);
             section(ui, tr("Projets non enregistrés à récupérer"));

@@ -48,7 +48,7 @@ Version 0.3.0. Independent project following the conventions of the ArtCraft sui
 
 ### Settings
 - Dark or light theme, default folders, customizable keyboard shortcuts, interface language.
-- Update check, off by default. See [Privacy](#privacy).
+- Update check, off by default: the app tells you about a new version and installs it only when you click. See [Privacy](#privacy).
 
 ### AI agents
 - Built-in MCP server: an AI agent creates, draws and exports a storyboard in the open app, live. See [AI agents (MCP)](#ai-agents-mcp).
@@ -174,7 +174,7 @@ A project opened in version 0.3 is saved in a new format that earlier versions c
 
 ## Privacy
 
-StoryCraft works offline. Its only network access is the update check, off by default: if you turn it on (once a day) or click "Check Now", the app asks GitHub for the latest version number, with the system's `curl`. The request carries nothing about you or your projects; as with any request, GitHub sees your IP address.
+StoryCraft works offline. Its only network access is the update check, off by default: if you turn it on (once a day) or click "Check Now", the app asks GitHub for the latest version, with the system's `curl`. It only tells you: nothing is downloaded or installed until you click "Install and Restart" (macOS). The file then comes from this repository's releases, and its checksum, signature, identifier and version are checked before the app is replaced. The request carries nothing about you or your projects; as with any request, GitHub sees your IP address.
 
 ## Code
 

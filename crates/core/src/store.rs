@@ -237,6 +237,8 @@ pub struct Settings {
     /// Nombre de versions gardées par projet ; 0 : aucune.
     pub versions: usize,
     pub check_updates: bool,
+    /// La recherche de mises à jour a déjà été proposée.
+    pub updates_asked: bool,
     /// Dernière vérification, en secondes depuis 1970.
     pub last_check: u64,
 }
@@ -267,6 +269,7 @@ impl Default for Settings {
             ghost_opacity: 0.25,
             versions: 40,
             check_updates: false,
+            updates_asked: false,
             last_check: 0,
         }
     }

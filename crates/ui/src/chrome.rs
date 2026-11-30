@@ -49,9 +49,9 @@ impl StoryApp {
                         self.run(&ui.ctx().clone(), Cmd::Export);
                     }
                     if let Some(v) = self.updates.found.clone()
-                        && ui.add(egui::Button::new(RichText::new(tf!("Version {v} disponible", v = v)).color(theme::accent()).size(12.0))).on_hover_text(tr("Ouvrir la page de téléchargement")).clicked()
+                        && ui.add(egui::Button::new(RichText::new(tf!("Version {v} disponible", v = v.version)).color(theme::accent()).size(12.0))).on_hover_text(tr("Voir et installer la mise à jour")).clicked()
                     {
-                        ui.ctx().open_url(egui::OpenUrl::new_tab(update::PAGE));
+                        self.update_dialog();
                     }
                     ui.add_space(6.0);
                     let per = self.project.setup.per_page;

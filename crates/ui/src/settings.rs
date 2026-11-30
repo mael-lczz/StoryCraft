@@ -146,9 +146,10 @@ impl StoryApp {
         let mut on = self.settings.check_updates;
         if ui.checkbox(&mut on, tr("Rechercher une nouvelle version une fois par jour")).changed() {
             self.settings.check_updates = on;
+            self.settings.updates_asked = true;
             self.keep_settings();
         }
-        faint(ui, tr("Désactivé par défaut. C'est le seul accès au réseau de StoryCraft : il demande à GitHub le numéro de la dernière version, sans rien transmettre de tes projets ni de toi."));
+        faint(ui, tr("Désactivé par défaut. C'est le seul accès au réseau de StoryCraft : il demande à GitHub la dernière version, et la télécharge si tu choisis de l'installer, sans rien transmettre de tes projets ni de toi."));
         ui.horizontal(|ui| {
             let ready = !self.checking();
             if ui.add_enabled(ready, egui::Button::new(tr("Vérifier maintenant"))).clicked() {
@@ -156,9 +157,9 @@ impl StoryApp {
             }
             faint(ui, &tf!("Version {v}", v = env!("CARGO_PKG_VERSION")));
             if let Some(v) = self.updates.found.clone()
-                && ui.button(tf!("Télécharger {v}", v = v)).clicked()
+                && ui.button(tf!("Installer {v}…", v = v.version)).clicked()
             {
-                ui.ctx().open_url(egui::OpenUrl::new_tab(update::PAGE));
+                self.update_dialog();
             }
         });
     }

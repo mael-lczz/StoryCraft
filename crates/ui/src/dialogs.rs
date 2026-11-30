@@ -45,7 +45,7 @@ impl StoryApp {
             Dialog::NewProject(_) => max.min(1080.0),
             Dialog::Settings(_) | Dialog::ImportShots(_) => max.min(760.0),
             Dialog::Versions(_) => max.min(820.0),
-            Dialog::Export(_) => 460.0,
+            Dialog::Export(_) | Dialog::Update => 460.0,
             _ => 420.0,
         };
         // Un identifiant par sorte de dialogue : chacun garde sa propre taille.
@@ -117,6 +117,11 @@ impl StoryApp {
                     if create {
                         act = Some(Act::New(Box::new(new.project())));
                     } else if cancel {
+                        act = Some(Act::Close);
+                    }
+                }
+                Dialog::Update => {
+                    if self.update_body(ui) {
                         act = Some(Act::Close);
                     }
                 }

@@ -181,6 +181,8 @@ pub enum After {
     OpenVersion(std::path::PathBuf),
     Home,
     Quit,
+    /// Quitter et rouvrir l'app mise à jour.
+    Restart,
 }
 
 /// Ce que la pipette change.
@@ -191,6 +193,7 @@ pub enum PickTarget {
 }
 
 pub enum Dialog {
+    Update,
     Versions(Box<crate::versions::VersionList>),
     ImportShots(Box<crate::transfer::ShotPicker>),
     Unsaved(After),

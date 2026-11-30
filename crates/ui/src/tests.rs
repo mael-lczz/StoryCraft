@@ -44,6 +44,7 @@ fn harness() -> H {
     let d = store::Settings::default();
     let st = &mut h.state_mut().settings;
     (st.shortcuts, st.guides, st.ghost, st.theme, st.check_updates) = (d.shortcuts, d.guides, d.ghost, d.theme, d.check_updates);
+    st.updates_asked = true;
     (st.autosave_delay, st.recovery, st.versions) = (d.autosave_delay, d.recovery, d.versions);
     crate::commands::set_custom(&Default::default());
     let ctx = h.ctx.clone();
@@ -1919,11 +1920,28 @@ fn historique_et_mises_a_jour() {
     fn newer() -> Result<Vec<u8>, String> {
         Ok(br#"{"tag_name": "v99.1.0"}"#.to_vec())
     }
-    h.state_mut().updates.fetch = never;
+    h.state_mut().updates.net.fetch = never;
     assert!(!h.state().settings.check_updates);
     h.run_steps(5);
     assert!(!h.state().checking());
-    h.state_mut().updates.fetch = newer;
+    h.state_mut().updates.net.fetch = || Err("pas de réseau".into());
+    // Proposée une seule fois ; la réponse se garde.
+    h.state_mut().settings.updates_asked = false;
+    h.run_steps(3);
+    shot(&mut h, "109-accueil-mises-a-jour");
+    click_label(&mut h, "Non merci");
+    assert!(!h.state().settings.check_updates && h.state().settings.updates_asked);
+    assert!(h.query_by_label("Non merci").is_none());
+    h.state_mut().settings.updates_asked = false;
+    h.run_steps(3);
+    click_label(&mut h, "Oui, me prévenir");
+    assert!(h.state().settings.check_updates);
+    h.state_mut().settings.check_updates = false;
+    for _ in 0..20 {
+        h.run_steps(1);
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    h.state_mut().updates.net.fetch = newer;
     run(&mut h, Cmd::CheckUpdates);
     for _ in 0..50 {
         h.run_steps(1);
@@ -1932,7 +1950,9 @@ fn historique_et_mises_a_jour() {
         }
         std::thread::sleep(std::time::Duration::from_millis(10));
     }
-    assert_eq!(h.state().updates.found.as_deref(), Some("99.1.0"));
+    assert_eq!(h.state().updates.found.as_ref().map(|r| r.version.as_str()), Some("99.1.0"));
+    assert!(matches!(h.state().dialogs.last(), Some(Dialog::Update)));
+    key(&mut h, Key::Escape);
     run(&mut h, Cmd::Settings);
     shot(&mut h, "103-mises-a-jour");
 }
@@ -1959,4 +1979,57 @@ fn nouveautes_en_anglais() {
     key(&mut h, Key::Escape);
     let miss: Vec<String> = i18n::missing().into_iter().filter(|m| !m.ends_with(" mm")).collect();
     assert!(miss.is_empty(), "{miss:?}");
+}
+
+/// Installer une mise à jour : téléchargement simulé, échec montré, puis redémarrage sans perdre le projet.
+#[test]
+fn installer_une_mise_a_jour() {
+    use std::sync::Mutex;
+    static RELAUNCHED: Mutex<usize> = Mutex::new(0);
+    let mut h = filled();
+    let wait = |h: &mut H, done: &dyn Fn(&StoryApp) -> bool| {
+        for _ in 0..100 {
+            h.run_steps(1);
+            if done(h.state()) {
+                return;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        panic!("trop long");
+    };
+    h.state_mut().updates.net = crate::updates::Net {
+        fetch: || {
+            let url = "https://github.com/mael-lczz/StoryCraft/releases/download/v99.1.0/StoryCraft-99.1.0.zip";
+            let j = serde_json::json!({"tag_name": "v99.1.0", "body": "## Nouveautés\n\n- **Une** chose", "assets": [{"name": "StoryCraft-99.1.0.zip", "browser_download_url": url, "size": 100, "digest": format!("sha256:{}", "a".repeat(64))}]});
+            Ok(j.to_string().into_bytes())
+        },
+        app: || Some(home().join("StoryCraft.app")),
+        install: |_, v, a| {
+            assert_eq!((v, a.size), ("99.1.0", 100));
+            Err("Téléchargement interrompu.".into())
+        },
+        relaunch: |_| *RELAUNCHED.lock().unwrap() += 1,
+    };
+    run(&mut h, Cmd::CheckUpdates);
+    wait(&mut h, &|a| !a.dialogs.is_empty());
+    h.run_steps(2);
+    shot(&mut h, "110-mise-a-jour");
+    click_label(&mut h, "Installer et redémarrer");
+    wait(&mut h, &|a| a.updates.failed.is_some());
+    assert!(matches!(h.state().dialogs.last(), Some(Dialog::Update)) && h.state().open);
+    shot(&mut h, "111-mise-a-jour-echec");
+    h.state_mut().updates.net.install = |_, _, _| Ok(());
+    click_label(&mut h, "Installer et redémarrer");
+    wait(&mut h, &|a| a.updates.ready.is_some());
+    // Projet jamais enregistré : l'app demande avant de redémarrer.
+    assert!(matches!(h.state().dialogs.last(), Some(Dialog::Unsaved(After::Restart))));
+    assert_eq!(*RELAUNCHED.lock().unwrap(), 0);
+    key(&mut h, Key::Escape);
+    let f = home().join("avant-maj.storycraft");
+    assert!(h.state_mut().save_to(&f));
+    h.state_mut().update_dialog();
+    h.run_steps(2);
+    shot(&mut h, "112-mise-a-jour-prete");
+    click_label(&mut h, "Redémarrer");
+    assert_eq!(*RELAUNCHED.lock().unwrap(), 1);
 }

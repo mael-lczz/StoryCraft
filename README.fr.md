@@ -48,7 +48,7 @@ Version 0.3.0. Projet indépendant, dans les conventions de la suite ArtCraft, n
 
 ### Paramètres
 - Thème sombre ou clair, dossiers par défaut, raccourcis clavier modifiables, langue de l'interface.
-- Vérification des mises à jour, désactivée par défaut. Voir [Confidentialité](#confidentialité).
+- Vérification des mises à jour, désactivée par défaut : l'app prévient d'une nouvelle version et ne l'installe que sur un clic. Voir [Confidentialité](#confidentialité).
 
 ### Agents IA
 - Serveur MCP intégré : un agent IA crée, dessine et exporte un storyboard dans l'app ouverte, en direct. Voir [Agents IA (MCP)](#agents-ia-mcp).
@@ -174,7 +174,7 @@ Un projet ouvert dans la version 0.3 s'enregistre dans un nouveau format que les
 
 ## Confidentialité
 
-StoryCraft fonctionne hors ligne. Son seul accès au réseau est la vérification des mises à jour, désactivée par défaut : si vous l'activez (une fois par jour) ou cliquez sur « Vérifier maintenant », l'app demande à GitHub le numéro de la dernière version, avec le `curl` du système. La requête ne contient rien sur vous ni sur vos projets ; comme pour toute requête, GitHub voit votre adresse IP.
+StoryCraft fonctionne hors ligne. Son seul accès au réseau est la vérification des mises à jour, désactivée par défaut : si vous l'activez (une fois par jour) ou cliquez sur « Vérifier maintenant », l'app demande à GitHub la dernière version, avec le `curl` du système. Elle prévient seulement : rien n'est téléchargé ni installé sans un clic sur « Installer et redémarrer » (macOS). Le fichier vient alors des versions de ce dépôt ; son empreinte, sa signature, son identifiant et sa version sont contrôlés avant de remplacer l'app. La requête ne contient rien sur vous ni sur vos projets ; comme pour toute requête, GitHub voit votre adresse IP.
 
 ## Code
 

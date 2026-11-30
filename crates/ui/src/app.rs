@@ -532,7 +532,12 @@ impl StoryApp {
                 self.recoveries = store::recoveries();
                 self.recents.refresh();
             }
-            After::Quit => {
+            After::Quit | After::Restart => {
+                if after == After::Restart
+                    && let Some(app) = (self.updates.net.app)()
+                {
+                    (self.updates.net.relaunch)(&app);
+                }
                 self.clear_recovery();
                 self.dirty = false;
                 self.quitting = true;
