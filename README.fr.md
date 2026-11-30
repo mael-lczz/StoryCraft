@@ -49,7 +49,7 @@ Pour fabriquer `dist/StoryCraft.app` avec son icône (macOS) :
 cargo xtask bundle
 ```
 
-L'app est signée localement (ad hoc). Copiée sur un autre Mac, elle demandera un clic droit puis « Ouvrir » la première fois. Sous Windows et Linux, `cargo build --release` produit l'exécutable `target/release/storycraft`.
+L'app est signée localement (ad hoc) et n'est pas notariée par Apple. Sur un autre Mac, si elle est bloquée au premier lancement, l'autoriser dans Réglages Système › Confidentialité et sécurité (« Ouvrir quand même »). `packaging/macos/release.sh` fabrique l'app et son DMG, sans noms de dossiers locaux dans l'exécutable. Sous Windows et Linux, `cargo build --release` produit l'exécutable `target/release/storycraft`.
 
 ## Tester
 
@@ -89,6 +89,10 @@ La sauvegarde automatique écrit dans le fichier du projet quatre secondes aprè
 | `apps/storycraft` | Lanceur |
 | `xtask` | Icônes et bundle macOS |
 
-## Crédits
+## Licence
 
-Polices, icônes et code repris de projets tiers gardent leur licence : voir [NOTICE.md](NOTICE.md).
+StoryCraft est publié sous licence [PolyForm Noncommercial 1.0.0](LICENSE). Vous pouvez l'utiliser, l'étudier, le modifier et le partager à des fins **non commerciales**. Tout usage commercial demande une autorisation.
+
+Les polices, icônes et portions de code venant de projets tiers gardent leur licence : voir [NOTICE.md](NOTICE.md).
+
+© 2026 mael_lczz
