@@ -1,0 +1,37 @@
+[workspace]
+resolver = "3"
+members = ["crates/*", "apps/*", "xtask"]
+default-members = ["apps/storycraft"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+license = "MIT OR Apache-2.0"
+
+[workspace.dependencies]
+storycraft-core = { path = "crates/core" }
+storycraft-ui = { path = "crates/ui" }
+serde = { version = "1", features = ["derive"] }
+serde_json = { version = "1", features = ["float_roundtrip"] }
+kurbo = { version = "0.13", features = ["serde"] }
+resvg = { version = "0.50", default-features = false, features = ["raster-images"] }
+tiny-skia = "0.12"
+ttf-parser = "0.25"
+krilla = { version = "0.8", default-features = false, features = ["raster-images"] }
+image = { version = "0.25", default-features = false, features = ["png", "jpeg", "webp", "gif", "bmp", "tiff"] }
+zip = { version = "9", default-features = false, features = ["deflate"] }
+base64 = "0.22"
+egui = { version = "0.37", default-features = false }
+eframe = { version = "0.37", default-features = false, features = ["wgpu", "default_fonts", "x11", "wayland"] }
+egui_kittest = { version = "0.37", features = ["wgpu", "snapshot", "eframe"] }
+rfd = "0.18"
+muda = { version = "0.22", default-features = false }
+arboard = { version = "3", default-features = false }
+dirs = "6"
+
+[profile.dev]
+opt-level = 1
+[profile.dev.package."*"]
+opt-level = 3
+[profile.release]
+lto = "thin"

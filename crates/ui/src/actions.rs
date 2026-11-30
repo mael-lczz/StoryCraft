@@ -1,0 +1,721 @@
+//! Commandes : tout ce qui modifie le projet sans passer par un geste à la souris.
+
+use crate::app::StoryApp;
+use crate::commands::Cmd;
+use crate::state::*;
+use kurbo::{Affine, Point, Rect, Vec2};
+use std::path::Path;
+use storycraft_core::store;
+use storycraft_core::*;
+
+impl StoryApp {
+    pub fn run(&mut self, ctx: &egui::Context, cmd: Cmd) {
+        let needs_project = !matches!(
+            cmd,
+            Cmd::New | Cmd::Open | Cmd::OpenRecent(_) | Cmd::ClearRecent | Cmd::ToggleAutosave | Cmd::Quit | Cmd::Shortcuts | Cmd::About
+        );
+        if needs_project && !self.open {
+            return;
+        }
+        match cmd {
+            Cmd::New => self.dialogs.push(Dialog::NewProject { template: 0 }),
+            Cmd::Open => self.guard(After::Open),
+            Cmd::OpenRecent(i) => {
+                if let Some(p) = self.settings.recent.get(i).cloned() {
+                    self.guard(After::OpenPath(p));
+                }
+            }
+            Cmd::ClearRecent => {
+                self.settings.recent.clear();
+                let _ = self.settings.save();
+            }
+            Cmd::Close => self.guard(After::Home),
+            Cmd::Save => {
+                self.save();
+            }
+            Cmd::SaveAs => {
+                self.save_as();
+            }
+            Cmd::ToggleAutosave => {
+                self.settings.autosave = !self.settings.autosave;
+                let _ = self.settings.save();
+            }
+            Cmd::ImportImage => {
+                let exts = ["png", "jpg", "jpeg", "webp", "gif", "bmp", "tif", "tiff"];
+                if let Some(p) = self.dialog().add_filter("Image", &exts).pick_file() {
+                    self.remember_dir(&p);
+                    self.import_image_path(&p, None);
+                }
+            }
+            Cmd::ExportPdf => self.export_pdf(),
+            Cmd::Quit => self.guard(After::Quit),
+            Cmd::Undo => self.undo(),
+            Cmd::Redo => self.redo(),
+            Cmd::Cut => {
+                if self.copy() {
+                    self.delete_selection();
+                }
+            }
+            Cmd::Copy => {
+                self.copy();
+            }
+            Cmd::Paste => self.paste(true),
+            Cmd::PasteInPlace => self.paste(false),
+            Cmd::Duplicate => self.duplicate(),
+            Cmd::Delete => {
+                if self.tool == Tool::Direct && !self.anchors.is_empty() {
+                    self.delete_anchors();
+                } else {
+                    self.delete_selection();
+                }
+            }
+            Cmd::SelectAll => {
+                if let Some(s) = self.active_shot() {
+                    self.selection = s.items.iter().filter(|n| n.visible && !n.locked).map(|n| n.id).collect();
+                }
+            }
+            Cmd::Deselect => {
+                self.selection.clear();
+                self.anchors.clear();
+                self.crop = None;
+            }
+            Cmd::Group => self.group(),
+            Cmd::Ungroup => self.ungroup(),
+            Cmd::ToFront => self.reorder(isize::MAX),
+            Cmd::Forward => self.reorder(1),
+            Cmd::Backward => self.reorder(-1),
+            Cmd::ToBack => self.reorder(isize::MIN),
+            Cmd::FlipH => self.flip(true),
+            Cmd::FlipV => self.flip(false),
+            Cmd::Rotate90 => self.rotate_selection(std::f64::consts::FRAC_PI_2),
+            Cmd::RotateMinus90 => self.rotate_selection(-std::f64::consts::FRAC_PI_2),
+            Cmd::Crop => match self.selected_image() {
+                Some(id) => self.crop = if self.crop == Some(id) { None } else { Some(id) },
+                None => self.toast("Sélectionne une image à recadrer."),
+            },
+            Cmd::FillFrame => self.place_in_frame(true),
+            Cmd::FitFrame => self.place_in_frame(false),
+            Cmd::ToggleScaleStrokes => {
+                self.settings.scale_strokes = !self.settings.scale_strokes;
+                let _ = self.settings.save();
+            }
+            Cmd::SavePreset => {
+                if self.selection.is_empty() {
+                    self.toast("Sélectionne d'abord un ou plusieurs objets.");
+                } else {
+                    let text = self.selected_nodes().first().map(|n| n.name.clone()).unwrap_or_default();
+                    self.dialogs.push(Dialog::Name { title: "Enregistrer comme preset", text, what: NameWhat::Preset, focus: true });
+                }
+            }
+            Cmd::AddShot => {
+                let at = self.active_index().map_or(self.project.shots.len(), |i| i + 1);
+                self.add_shot(at);
+            }
+            Cmd::DuplicateShot => {
+                if let Some(i) = self.active_index() {
+                    let id = self.mutate("", |p| p.duplicate_shot(i));
+                    self.activate(id);
+                }
+            }
+            Cmd::DeleteShot => {
+                if let Some(i) = self.active_index() {
+                    self.delete_shot(i);
+                }
+            }
+            Cmd::ShotUp => {
+                if let Some(i) = self.active_index().filter(|i| *i > 0) {
+                    self.mutate("", |p| p.move_shot(i, i - 1));
+                }
+            }
+            Cmd::ShotDown => {
+                if let Some(i) = self.active_index().filter(|i| i + 1 < self.project.shots.len()) {
+                    self.mutate("", |p| p.move_shot(i, i + 2));
+                }
+            }
+            Cmd::AutoNumber => {
+                self.mutate("", |p| p.shots.iter_mut().for_each(|s| s.num = None));
+                self.toast("Tous les plans sont renumérotés.");
+            }
+            Cmd::Orientation(o) => {
+                if self.project.setup.orientation != o {
+                    self.mutate("", |p| p.setup.orientation = o);
+                    self.fit = true;
+                }
+            }
+            Cmd::Ratio(i) => {
+                let r = Ratio::PRESETS[i];
+                if self.project.setup.ratio != r {
+                    self.mutate("", |p| p.set_ratio(r));
+                }
+            }
+            Cmd::CustomRatio => {
+                self.show_panels = true;
+                self.tab = Tab::Page;
+                if self.project.setup.ratio.is_preset() {
+                    self.mutate("", |p| p.set_ratio(Ratio { w: 1.85, h: 1.0 }));
+                }
+            }
+            Cmd::PerPage(n) => {
+                if self.project.setup.per_page != n {
+                    self.mutate("", |p| p.setup.per_page = n);
+                }
+            }
+            Cmd::Template(i) => {
+                if let Some(t) = self.templates.get(i).cloned() {
+                    self.apply_template(&t);
+                }
+            }
+            Cmd::SaveTemplate => {
+                self.dialogs.push(Dialog::Name { title: "Enregistrer comme modèle", text: String::new(), what: NameWhat::Template, focus: true })
+            }
+            Cmd::Fields => {
+                self.show_panels = true;
+                self.tab = Tab::Fields;
+            }
+            Cmd::ZoomIn => self.zoom_by(1.25, None),
+            Cmd::ZoomOut => self.zoom_by(0.8, None),
+            Cmd::ZoomFit => self.fit = true,
+            Cmd::Zoom100 => {
+                let k = 96.0 / 72.0 / self.zoom;
+                self.zoom_by(k, None);
+            }
+            Cmd::PrevPage => self.goto_page(self.current_page.saturating_sub(1)),
+            Cmd::NextPage => self.goto_page(self.current_page + 1),
+            Cmd::TogglePanels => self.show_panels = !self.show_panels,
+            Cmd::ToggleShots => self.show_shots = !self.show_shots,
+            Cmd::Shortcuts => self.dialogs.push(Dialog::Shortcuts),
+            Cmd::About => self.dialogs.push(Dialog::About),
+        }
+        ctx.request_repaint();
+    }
+
+    pub fn apply_template(&mut self, t: &store::Template) {
+        let s = t.setup.clone();
+        self.mutate("", |p| p.apply_setup(s));
+        self.fit = true;
+        self.toast(format!("Modèle « {} » appliqué.", t.name));
+    }
+
+    // --- Plans -----------------------------------------------------------------------------------
+
+    pub fn active_shot(&self) -> Option<&Shot> {
+        self.project.shot(self.active?)
+    }
+    pub fn active_index(&self) -> Option<usize> {
+        self.project.shot_index(self.active?)
+    }
+    pub fn activate(&mut self, id: Option<u64>) {
+        if self.active != id {
+            self.active = id;
+            self.selection.clear();
+            self.anchors.clear();
+            self.crop = None;
+        }
+    }
+    pub fn add_shot(&mut self, at: usize) {
+        let id = self.mutate("", |p| p.add_shot(at));
+        self.activate(Some(id));
+        self.reveal_shot(id);
+    }
+    pub fn delete_shot(&mut self, i: usize) {
+        let next = self.mutate("", |p| {
+            p.shots.remove(i);
+            if p.shots.is_empty() {
+                p.add_shot(0);
+            }
+            p.shots[i.min(p.shots.len() - 1)].id
+        });
+        self.activate(Some(next));
+    }
+
+    // --- Sélection -------------------------------------------------------------------------------
+
+    pub fn selected_nodes(&self) -> Vec<&Node> {
+        let Some(s) = self.active_shot() else { return Vec::new() };
+        self.selection.iter().filter_map(|id| find(&s.items, *id)).collect()
+    }
+
+    pub fn selected_image(&self) -> Option<NodeId> {
+        self.selected_nodes().iter().find(|n| matches!(n.kind, Kind::Image(_))).map(|n| n.id)
+    }
+
+    pub fn selection_box(&self) -> Option<Obb> {
+        selection_obb(&self.active_shot()?.items, &self.selection)
+    }
+
+    /// Modifie chaque objet sélectionné.
+    pub fn edit_selection(&mut self, key: &str, mut f: impl FnMut(&mut Node)) {
+        let Some(a) = self.active else { return };
+        if self.selection.is_empty() {
+            return;
+        }
+        let sel = self.selection.clone();
+        let (v, h) = (self.project.setup.ratio.value(), self.project.frame_h());
+        self.mutate(key, |p| {
+            let Some(s) = p.shot_mut(a) else { return };
+            for id in sel {
+                if let Some(n) = find_mut(&mut s.items, id) {
+                    f(n);
+                    n.walk_mut(&mut |n| fix_end_frame(n, v, h));
+                }
+            }
+        });
+    }
+
+    pub fn transform_selection(&mut self, key: &str, a: Affine, rot: RotChange) {
+        let sc = self.settings.scale_strokes;
+        self.edit_selection(key, |n| n.transform(a, rot, sc));
+    }
+
+    pub fn nudge(&mut self, d: Vec2) {
+        if self.tool == Tool::Direct && !self.anchors.is_empty() {
+            let list = self.anchors.clone();
+            self.edit_anchors("nudge", |id, si, ai, a| {
+                if list.contains(&(id, si, ai)) {
+                    a.p += d;
+                    a.hin = a.hin.map(|p| p + d);
+                    a.hout = a.hout.map(|p| p + d);
+                }
+            });
+        } else {
+            self.transform_selection("nudge", Affine::translate(d), RotChange::Keep);
+        }
+    }
+
+    pub fn flip(&mut self, horizontal: bool) {
+        let Some(o) = self.selection_box() else { return };
+        let c = o.center().to_vec2();
+        let s = if horizontal { (-1.0, 1.0) } else { (1.0, -1.0) };
+        let a = Affine::translate(c) * Affine::scale_non_uniform(s.0, s.1) * Affine::translate(-c);
+        self.transform_selection("", a, RotChange::Flip);
+    }
+
+    pub fn rotate_selection(&mut self, r: f64) {
+        let Some(o) = self.selection_box() else { return };
+        let a = Affine::rotate_about(r, o.center());
+        self.transform_selection("", a, RotChange::Add(r));
+    }
+
+    /// Aligne la sélection dans la case : `u`, `v` de 0 à 1, ou `None` pour ne pas bouger l'axe.
+    pub fn align(&mut self, u: Option<f64>, v: Option<f64>) {
+        let f = self.project.frame_rect();
+        let Some(s) = self.active_shot() else { return };
+        let Some(r) = self.selection.iter().filter_map(|id| find(&s.items, *id)?.bounds()).reduce(|a, b| a.union(b)) else { return };
+        let d = Vec2::new(
+            u.map_or(0.0, |u| (f.width() - r.width()) * u - r.x0),
+            v.map_or(0.0, |v| (f.height() - r.height()) * v - r.y0),
+        );
+        self.transform_selection("", Affine::translate(d), RotChange::Keep);
+    }
+
+    pub fn delete_selection(&mut self) {
+        let Some(a) = self.active else { return };
+        if self.selection.is_empty() {
+            return;
+        }
+        let sel = std::mem::take(&mut self.selection);
+        self.selection = sel.clone();
+        self.mutate("", |p| {
+            if let Some(s) = p.shot_mut(a) {
+                for id in sel {
+                    remove(&mut s.items, id);
+                }
+            }
+        });
+        self.selection.clear();
+        self.anchors.clear();
+        self.crop = None;
+    }
+
+    /// Sélection dans l'ordre des calques, sans les descendants d'objets déjà sélectionnés.
+    fn ordered_selection(&self) -> Vec<Node> {
+        let Some(s) = self.active_shot() else { return Vec::new() };
+        fn rec(nodes: &[Node], sel: &[NodeId], out: &mut Vec<Node>) {
+            for n in nodes {
+                if sel.contains(&n.id) {
+                    out.push(n.clone());
+                } else {
+                    rec(n.children(), sel, out);
+                }
+            }
+        }
+        let mut out = Vec::new();
+        rec(&s.items, &self.selection, &mut out);
+        out
+    }
+
+    pub fn copy(&mut self) -> bool {
+        let v = self.ordered_selection();
+        if v.is_empty() {
+            return false;
+        }
+        self.clipboard = v;
+        self.paste_count = 0;
+        true
+    }
+
+    pub fn paste(&mut self, offset: bool) {
+        if self.clipboard.is_empty() {
+            return;
+        }
+        let mut nodes = self.clipboard.clone();
+        if offset {
+            self.paste_count += 1;
+            let d = Vec2::new(30.0, 30.0) * self.paste_count as f64;
+            nodes.iter_mut().for_each(|n| n.translate(d));
+        }
+        self.insert(nodes);
+    }
+
+    pub fn duplicate(&mut self) {
+        let mut nodes = self.ordered_selection();
+        nodes.iter_mut().for_each(|n| n.translate(Vec2::new(30.0, 30.0)));
+        if !nodes.is_empty() {
+            self.insert(nodes);
+        }
+    }
+
+    /// Ajoute des objets au plan actif et les sélectionne.
+    pub fn insert(&mut self, mut nodes: Vec<Node>) {
+        if self.active.is_none() {
+            self.active = self.project.shots.first().map(|s| s.id);
+        }
+        let Some(a) = self.active else { return };
+        let ids = self.mutate("", |p| {
+            p.refresh_ids(&mut nodes);
+            let (v, h) = (p.setup.ratio.value(), p.frame_h());
+            for n in &mut nodes {
+                n.walk_mut(&mut |n| fix_end_frame(n, v, h));
+            }
+            let ids: Vec<NodeId> = nodes.iter().map(|n| n.id).collect();
+            if let Some(s) = p.shot_mut(a) {
+                s.items.extend(nodes);
+            }
+            ids
+        });
+        self.selection = ids;
+        self.anchors.clear();
+        self.crop = None;
+        if self.tool != Tool::Direct {
+            self.set_tool(Tool::Select);
+        }
+    }
+
+    pub fn group(&mut self) {
+        let Some(a) = self.active else { return };
+        let nodes = self.ordered_selection();
+        if nodes.len() < 2 {
+            self.toast("Sélectionne au moins deux objets à grouper.");
+            return;
+        }
+        let sel = self.selection.clone();
+        let gid = self.mutate("", |p| {
+            let gid = p.id();
+            let s = p.shot_mut(a)?;
+            // Le groupe prend la place de son objet le plus haut.
+            let last = nodes.last()?.id;
+            let top = top_of(&s.items, last)?;
+            let at = s.items.iter().position(|n| n.id == top)?;
+            let after: Vec<NodeId> = s.items[at + 1..].iter().map(|n| n.id).collect();
+            for id in sel {
+                remove(&mut s.items, id);
+            }
+            let pos = after.iter().find_map(|id| s.items.iter().position(|n| n.id == *id)).unwrap_or(s.items.len());
+            let mut g = Node::group("Groupe", nodes);
+            g.id = gid;
+            s.items.insert(pos, g);
+            Some(gid)
+        });
+        self.selection = gid.into_iter().collect();
+    }
+
+    pub fn ungroup(&mut self) {
+        let Some(a) = self.active else { return };
+        if !self.selected_nodes().iter().any(|n| n.is_group()) {
+            return;
+        }
+        let sel = self.selection.clone();
+        self.selection = self.mutate("", |p| {
+            let mut out = Vec::new();
+            let Some(s) = p.shot_mut(a) else { return out };
+            for id in sel {
+                let Some((list, i)) = parent_list(&mut s.items, id) else { continue };
+                if !list[i].is_group() {
+                    out.push(id);
+                    continue;
+                }
+                let Kind::Group { children } = list.remove(i).kind else { continue };
+                out.extend(children.iter().map(|c| c.id));
+                for (k, c) in children.into_iter().enumerate() {
+                    list.insert(i + k, c);
+                }
+            }
+            out
+        });
+    }
+
+    /// Déplace les objets sélectionnés dans l'ordre des calques.
+    pub fn reorder(&mut self, by: isize) {
+        let Some(a) = self.active else { return };
+        if self.selection.is_empty() {
+            return;
+        }
+        let mut sel: Vec<NodeId> = self.ordered_selection().iter().map(|n| n.id).collect();
+        if by > 0 && by != isize::MAX || by == isize::MIN {
+            sel.reverse();
+        }
+        self.mutate("", |p| {
+            let Some(s) = p.shot_mut(a) else { return };
+            let all = sel.clone();
+            for id in sel {
+                let Some((list, i)) = parent_list(&mut s.items, id) else { continue };
+                let last = list.len() - 1;
+                let to = match by {
+                    isize::MAX => last,
+                    isize::MIN => 0,
+                    _ => (i as isize + by).clamp(0, last as isize) as usize,
+                };
+                // Deux objets sélectionnés ne se croisent pas en butée.
+                if (by == 1 || by == -1) && to != i && all.contains(&list[to].id) {
+                    continue;
+                }
+                let n = list.remove(i);
+                list.insert(to, n);
+            }
+        });
+    }
+
+    pub fn delete_anchors(&mut self) {
+        let Some(a) = self.active else { return };
+        let mut list = std::mem::take(&mut self.anchors);
+        list.sort_by(|x, y| y.cmp(x));
+        self.mutate("", |p| {
+            let Some(s) = p.shot_mut(a) else { return };
+            let ids: Vec<NodeId> = list.iter().map(|l| l.0).collect();
+            for (id, si, ai) in list {
+                if let Some(Node { kind: Kind::Path { paths, .. }, .. }) = find_mut(&mut s.items, id)
+                    && let Some(sp) = paths.get_mut(si)
+                    && ai < sp.anchors.len()
+                {
+                    sp.anchors.remove(ai);
+                }
+            }
+            for id in ids {
+                if let Some(Node { kind: Kind::Path { paths, .. }, .. }) = find_mut(&mut s.items, id) {
+                    paths.retain(|s| s.anchors.len() >= 2);
+                    if paths.is_empty() {
+                        remove(&mut s.items, id);
+                    }
+                }
+            }
+        });
+    }
+
+    pub fn edit_anchors(&mut self, key: &str, mut f: impl FnMut(NodeId, usize, usize, &mut Anchor)) {
+        let Some(a) = self.active else { return };
+        let ids: Vec<NodeId> = self.anchors.iter().map(|x| x.0).collect();
+        self.mutate(key, |p| {
+            let Some(s) = p.shot_mut(a) else { return };
+            for id in ids.iter().collect::<std::collections::BTreeSet<_>>() {
+                if let Some(Node { kind: Kind::Path { paths, .. }, .. }) = find_mut(&mut s.items, *id) {
+                    for (si, sp) in paths.iter_mut().enumerate() {
+                        for (ai, an) in sp.anchors.iter_mut().enumerate() {
+                            f(*id, si, ai, an);
+                        }
+                    }
+                }
+            }
+        });
+    }
+
+    // --- Style -----------------------------------------------------------------------------------
+
+    pub fn set_stroke(&mut self, c: Option<Rgba>) {
+        self.style.stroke = c;
+        self.edit_selection("prop:stroke", |n| paint::set_stroke(n, c));
+    }
+    pub fn set_fill(&mut self, c: Option<Rgba>) {
+        self.style.fill = c;
+        self.edit_selection("prop:fill", |n| paint::set_fill(n, c));
+    }
+    pub fn set_width(&mut self, w: f64) {
+        self.style.width = w;
+        self.edit_selection("prop:width", |n| paint::set_width(n, w));
+    }
+    pub fn set_dash(&mut self, key: &str, d: Option<[f64; 2]>) {
+        self.style.dash = d;
+        self.edit_selection(key, |n| paint::set_dash(n, d));
+    }
+    pub fn set_heads(&mut self, start: Option<bool>, end: Option<bool>) {
+        self.style.head_start = start.unwrap_or(self.style.head_start);
+        self.style.head_end = end.unwrap_or(self.style.head_end);
+        self.edit_selection("", |n| paint::set_heads(n, start, end));
+    }
+    /// Échange fond et trait, objet par objet.
+    pub fn swap_paint(&mut self) {
+        std::mem::swap(&mut self.style.fill, &mut self.style.stroke);
+        self.edit_selection("", |n| {
+            if let Some(l) = paint::look(n).filter(|l| l.has_path) {
+                paint::set_fill(n, l.style.stroke);
+                paint::set_stroke(n, l.style.fill);
+            }
+        });
+    }
+
+    /// Apparence du premier objet réglable de la sélection ; `None` s'il n'y en a pas.
+    pub fn shown_look(&self) -> Option<paint::Look> {
+        let mut v: Vec<paint::Look> = self.selected_nodes().into_iter().filter_map(paint::look).collect();
+        let heads = v.iter().any(|l| l.heads);
+        let i = v.iter().position(|l| l.has_path).unwrap_or(0);
+        (i < v.len()).then(|| paint::Look { heads, ..v.swap_remove(i) })
+    }
+    /// Style représentatif de la sélection, ou style courant.
+    pub fn shown_style(&self) -> Style {
+        self.shown_look().map_or_else(|| self.style.clone(), |l| l.style)
+    }
+
+    // --- Images ----------------------------------------------------------------------------------
+
+    pub fn import_image_path(&mut self, p: &Path, pos: Option<egui::Pos2>) {
+        let res = std::fs::read(p).map_err(|e| e.to_string()).and_then(|b| self.assets.import(&b));
+        let key = match res {
+            Ok(k) => k,
+            Err(e) => return self.error("Import impossible", e),
+        };
+        if let Some((shot, _)) = pos.and_then(|p| self.frame_at(p)) {
+            self.activate(Some(shot));
+        }
+        let name = p.file_stem().unwrap_or_default().to_string_lossy().into_owned();
+        self.insert_image(&key, &name);
+    }
+
+    pub fn insert_image(&mut self, key: &str, name: &str) {
+        let Some(a) = self.assets.get(key) else { return };
+        let (w, h) = (a.w as f64, a.h as f64);
+        let mut body = ImageBody { asset: key.into(), w, h, m: Affine::IDENTITY, crop: Rect::new(0.0, 0.0, w, h) };
+        cover(&mut body, self.project.frame_rect());
+        let n = Node::new(if name.is_empty() { "Image" } else { name }, Kind::Image(body));
+        self.insert(vec![n]);
+        // Une image de fond passe sous les dessins déjà présents.
+        let id = self.selection.clone();
+        if let Some(s) = self.active.and_then(|a| self.project.shot_mut(a))
+            && let Some(n) = id.first().and_then(|id| remove(&mut s.items, *id))
+        {
+            s.items.insert(0, n);
+        }
+        self.touch();
+    }
+
+    pub fn place_in_frame(&mut self, fill: bool) {
+        let f = self.project.frame_rect();
+        if self.selection.is_empty() {
+            return;
+        }
+        self.edit_selection("", |n| {
+            if let Kind::Image(i) = &mut n.kind {
+                n.rot = 0.0;
+                if fill {
+                    cover(i, f);
+                } else {
+                    i.crop = Rect::new(0.0, 0.0, i.w, i.h);
+                    let k = (f.width() / i.w).min(f.height() / i.h);
+                    i.m = Affine::translate((f.center() - Point::new(i.w * k / 2.0, i.h * k / 2.0)).to_point().to_vec2()) * Affine::scale(k);
+                }
+            } else if let Some(r) = n.bounds() {
+                let (sx, sy) = (f.width() / r.width().max(1.0), f.height() / r.height().max(1.0));
+                let k = if fill { sx.max(sy) } else { sx.min(sy) };
+                let a = Affine::translate(f.center().to_vec2()) * Affine::scale(k) * Affine::translate(-r.center().to_vec2());
+                n.transform(a, RotChange::Keep, true);
+            }
+        });
+    }
+
+    // --- Presets ---------------------------------------------------------------------------------
+
+    pub fn preset_nodes(&self, r: &PresetRef) -> Option<(String, Vec<Node>)> {
+        match r {
+            PresetRef::Builtin(i) => presets::library().get(*i).map(|p| (p.name.clone(), p.nodes.clone())),
+            PresetRef::User(i) => self.user_presets.get(*i).map(|p| (p.1.name.clone(), p.1.nodes.clone())),
+        }
+    }
+
+    /// Dépose un preset, centré sur `at` (repère de la case).
+    pub fn drop_preset(&mut self, r: &PresetRef, shot: u64, at: Point) {
+        let Some((_, mut nodes)) = self.preset_nodes(r) else { return };
+        let Some(b) = nodes.iter().filter_map(Node::bounds).reduce(|a, b| a.union(b)) else { return };
+        let f = self.project.frame_rect();
+        // Réduit ce qui dépasserait d'une case peu haute.
+        let k = (f.height() * 0.92 / b.height().max(1.0)).min(f.width() * 0.96 / b.width().max(1.0)).min(1.0);
+        let a = Affine::translate(at.to_vec2()) * Affine::scale(k) * Affine::translate(-b.center().to_vec2());
+        for n in &mut nodes {
+            n.transform(a, RotChange::Keep, true);
+        }
+        self.finish_edits();
+        self.activate(Some(shot));
+        self.insert(nodes);
+    }
+
+    pub fn save_preset(&mut self, name: String) {
+        let mut nodes = self.ordered_selection();
+        let Some(b) = nodes.iter().filter_map(Node::bounds).reduce(|a, b| a.union(b)) else { return };
+        for n in &mut nodes {
+            n.translate(-b.center().to_vec2());
+            n.walk_mut(&mut |n| n.id = 0);
+        }
+        let name = if name.trim().is_empty() { "Sans nom".to_string() } else { name.trim().to_string() };
+        match store::save_user_preset(&store::UserPreset::new(name.clone(), nodes, &self.assets)) {
+            Ok(_) => {
+                self.reload_libraries();
+                self.preset_cat = Some(presets::CATEGORIES.len());
+                self.lower = LowerTab::Presets;
+                self.toast(format!("Preset « {name} » enregistré."));
+            }
+            Err(e) => self.error("Enregistrement impossible", e),
+        }
+    }
+
+    // --- Plume et texte --------------------------------------------------------------------------
+
+    pub fn end_pen(&mut self, closed: bool) {
+        let Some(p) = self.pen.take() else { return };
+        if p.anchors.len() < 2 {
+            return;
+        }
+        let mut style = self.style.clone();
+        if style.stroke.is_none() && style.fill.is_none() {
+            style.stroke = Some(Rgba::INK);
+        }
+        self.activate(Some(p.shot));
+        let tool = self.tool;
+        self.insert(vec![Node::path("Tracé", vec![SubPath { anchors: p.anchors, closed }], style)]);
+        self.tool = tool;
+    }
+
+    pub fn end_text_edit(&mut self) {
+        let Some(t) = self.text_edit.take() else { return };
+        self.history.key.clear();
+        let empty = self
+            .project
+            .shot(t.shot)
+            .and_then(|s| find(&s.items, t.node))
+            .is_some_and(|n| matches!(&n.kind, Kind::Text(b) if b.text.trim().is_empty()));
+        if empty {
+            if let Some(s) = self.project.shot_mut(t.shot) {
+                remove(&mut s.items, t.node);
+            }
+            self.selection.retain(|id| *id != t.node);
+            if t.created {
+                self.history.undo.pop();
+            }
+            self.touch();
+        }
+    }
+}
+
+/// Recadre et place l'image pour couvrir exactement `f`.
+pub fn cover(i: &mut ImageBody, f: Rect) {
+    let k = (f.width() / i.w).max(f.height() / i.h);
+    let (cw, ch) = (f.width() / k, f.height() / k);
+    i.crop = Rect::from_center_size((i.w / 2.0, i.h / 2.0), (cw, ch));
+    i.m = Affine::translate((f.x0 - i.crop.x0 * k, f.y0 - i.crop.y0 * k)) * Affine::scale(k);
+}

@@ -1,0 +1,378 @@
+//! Projets, modèles, presets, durées et ratios.
+
+use kurbo::{Affine, Point, Rect, Vec2};
+use std::collections::BTreeMap;
+use std::io::{Cursor, Write};
+use std::path::PathBuf;
+use storycraft_core::store::*;
+use storycraft_core::*;
+
+fn png() -> Vec<u8> {
+    let img = image::RgbaImage::from_fn(64, 48, |x, y| image::Rgba([x as u8 * 4, y as u8 * 5, 90, (x * 4) as u8]));
+    let mut out = Cursor::new(Vec::new());
+    img.write_to(&mut out, image::ImageFormat::Png).unwrap();
+    out.into_inner()
+}
+fn jpeg() -> Vec<u8> {
+    let img = image::RgbImage::from_fn(160, 90, |x, y| image::Rgb([x as u8, y as u8 * 2, 120]));
+    let mut out = Cursor::new(Vec::new());
+    img.write_to(&mut out, image::ImageFormat::Jpeg).unwrap();
+    out.into_inner()
+}
+fn tmp(name: &str) -> PathBuf {
+    let d = std::env::temp_dir().join(format!("storycraft-test-{}-{name}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&d);
+    std::fs::create_dir_all(&d).unwrap();
+    d
+}
+
+fn end_frame(r: Rect) -> Node {
+    let mut n = Node::path("Cadre de fin", rect_path(r), Style { dash: Some([28.0, 20.0]), ..Default::default() });
+    n.end_frame = true;
+    n
+}
+
+fn rich() -> (Project, Assets) {
+    let mut assets = Assets::default();
+    let (kp, kj) = (assets.import(&png()).unwrap(), assets.import(&jpeg()).unwrap());
+    let mut setup = Setup { orientation: Orientation::Landscape, per_page: 6, ratio: Ratio { w: 1.85, h: 1.0 }, ..Default::default() };
+    let id = setup.new_field_id();
+    setup.fields.insert(2, FieldDef { id: id.clone(), label: "Décor & œil → 🎬".into(), place: Place::Below, kind: FieldKind::List, options: vec!["Intérieur".into(), "Extérieur".into()], visible: true, lines: 4 });
+    setup.fields[5].visible = false;
+    let mut p = Project::new(setup);
+    p.title = "Été — « Ça commence » 🎥 e\u{301}".into();
+    let image = |key: &str, rot: f64| {
+        let a = assets.get(key).unwrap();
+        let m = Affine::translate((123.456789, -7.1)) * Affine::rotate(rot) * Affine::scale_non_uniform(3.3, -2.7);
+        let mut n = Node::new("Image", Kind::Image(ImageBody { asset: key.into(), w: a.w as f64, h: a.h as f64, m, crop: Rect::new(3.3, 4.4, 50.5, 40.1) }));
+        n.rot = rot;
+        n
+    };
+    let mut text = Node::new(
+        "Texte",
+        Kind::Text(TextBody { text: "Œuvre\n« là »\n\n👩‍🎨 日本".into(), size: 51.3, bold: true, align: TextAlign::Right, color: Rgba([1, 2, 3, 77]), m: Affine::rotate(0.1) * Affine::translate((0.1, 0.2)) }),
+    );
+    text.rot = 0.1;
+    let mut hidden = Node::path(
+        "Courbe",
+        vec![SubPath { anchors: vec![Anchor { p: Point::new(0.1, 0.2), hin: None, hout: Some(Point::new(1.0 / 3.0, 2.0)) }, Anchor { p: Point::new(1e-7, 1e7), hin: Some(Point::new(-5.5, 6.0)), hout: None }], closed: true }, SubPath::default()],
+        Style { stroke: None, fill: Some(Rgba([9, 8, 7, 6])), width: 0.1 + 0.2, dash: Some([1.5, 0.1]), head_start: true, head_end: true },
+    );
+    (hidden.visible, hidden.locked) = (false, true);
+    let group = Node::group("Groupe", vec![image(&kp, 0.7), Node::group("Sous-groupe", vec![text, end_frame(Rect::new(100.0, 50.0, 900.0, 50.0 + 800.0 / 1.85))])]);
+    let mut items = vec![image(&kj, -1.2), group, hidden];
+    p.refresh_ids(&mut items);
+    p.shots[0].items = items;
+    p.shots[0].num = Some("12 bis".into());
+    p.shots[0].duree = "1 min 5 s".into();
+    p.shots[0].set_value(&id, "Ligne 1\nLigne 2 → fin".into());
+    p.shots[0].set_value("action", "« Ça » œ æ ’ … 🎬 e\u{301}".into());
+    p.duplicate_shot(0);
+    (p, assets)
+}
+
+#[test]
+fn projet_enregistre_puis_rouvert_identique() {
+    let (p, assets) = rich();
+    let dir = tmp("projet");
+    let path = dir.join("Mon été 🎬.storycraft");
+    save(&path, &p, &assets).unwrap();
+    let (q, back) = load(&path).unwrap();
+    assert_eq!(p, q);
+    assert_eq!(assets.0.len(), 2);
+    assert_eq!(assets.0.keys().collect::<Vec<_>>(), back.0.keys().collect::<Vec<_>>());
+    for (k, a) in &assets.0 {
+        let b = back.get(k).unwrap();
+        assert!(a.bytes == b.bytes && a.jpeg == b.jpeg && (a.w, a.h) == (b.w, b.h));
+    }
+    assert_eq!(encode(&p, &assets).unwrap(), encode(&q, &back).unwrap(), "ré-encodage identique");
+    assert_eq!(page::export_pdf(&p, &assets).unwrap().len(), page::export_pdf(&q, &back).unwrap().len());
+    // Réécriture par-dessus, sans fichier temporaire oublié.
+    save(&path, &q, &back).unwrap();
+    assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 1);
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn images_inutilisees_non_enregistrees() {
+    let (mut p, assets) = rich();
+    p.shots.iter_mut().for_each(|s| s.items.clear());
+    let (_, back) = decode(&encode(&p, &assets).unwrap()).unwrap();
+    assert!(back.0.is_empty());
+}
+
+fn zip_with(files: &[(&str, &[u8])]) -> Vec<u8> {
+    let mut z = zip::ZipWriter::new(Cursor::new(Vec::new()));
+    for (n, d) in files {
+        z.start_file(*n, zip::write::SimpleFileOptions::default()).unwrap();
+        z.write_all(d).unwrap();
+    }
+    z.finish().unwrap().into_inner()
+}
+
+#[test]
+fn fichiers_invalides_refuses_sans_panique() {
+    let (p, assets) = rich();
+    let good = encode(&p, &assets).unwrap();
+    assert!(decode(b"").is_err());
+    assert!(decode(b"pas un zip").is_err());
+    assert!(decode(&zip_with(&[("autre.txt", b"x")])).is_err());
+    assert!(decode(&zip_with(&[("project.json", b"{")])).is_err());
+    assert!(decode(&zip_with(&[("project.json", b"[]")])).is_err());
+    assert!(decode(&zip_with(&[("project.json", &[0xff, 0xfe])])).is_err());
+    let mut v = serde_json::to_value(&p).unwrap();
+    v["format"] = 99.into();
+    let e = decode(&zip_with(&[("project.json", v.to_string().as_bytes())])).err().unwrap();
+    assert!(e.contains("plus récente"), "{e}");
+    // Une version future dont la structure a changé est reconnue aussi.
+    let e = decode(&zip_with(&[("project.json", br#"{"format": 2, "autre": true}"#)])).err().unwrap();
+    assert!(e.contains("plus récente"), "{e}");
+    // Image illisible dans l'archive.
+    let json = serde_json::to_vec(&p).unwrap();
+    assert!(decode(&zip_with(&[("project.json", &json), ("images/abc.png", b"rien")])).is_err());
+    // Troncatures et octets abîmés : jamais de panique.
+    for i in (0..good.len()).step_by((good.len() / 200).max(1)) {
+        assert!(decode(&good[..i]).is_err(), "tronqué à {i}");
+        let mut bad = good.clone();
+        bad[i] ^= 0x5a;
+        let _ = decode(&bad);
+    }
+    assert!(load(&tmp("absent").join("rien.storycraft")).is_err());
+}
+
+#[test]
+fn projet_retouche_a_la_main_repare() {
+    let (p, _) = rich();
+    let mut v = serde_json::to_value(&p).unwrap();
+    v["setup"]["per_page"] = 5.into();
+    v["setup"]["ratio"]["h"] = 0.into();
+    v["next_id"] = 0.into();
+    let (q, _) = decode(&zip_with(&[("project.json", v.to_string().as_bytes())])).unwrap();
+    assert_eq!(q.setup.per_page, 2);
+    assert_eq!(q.setup.ratio, Ratio::PRESETS[0]);
+    let mut ids: Vec<u64> = q.shots.iter().map(|s| s.id).collect();
+    q.shots.iter().flat_map(|s| &s.items).for_each(|n| n.walk(&mut |n| ids.push(n.id)));
+    assert!(q.next_id > *ids.iter().max().unwrap());
+    let n = ids.len();
+    ids.sort();
+    ids.dedup();
+    assert_eq!(ids.len(), n, "identifiants uniques");
+}
+
+#[test]
+fn geometrie_non_finie_ne_rend_pas_le_fichier_illisible() {
+    let (mut p, assets) = rich();
+    let before = p.shots[0].items.len();
+    let mut bad = Node::path("NaN", line_path(Point::new(f64::NAN, 0.0), Point::new(1.0, f64::INFINITY)), Style::default());
+    bad.id = p.id();
+    p.shots[0].items.push(Node::group("G", vec![bad.clone()]));
+    p.shots[0].items.push(bad);
+    let (q, _) = decode(&encode(&p, &assets).unwrap()).expect("projet relisible");
+    assert_eq!(q.shots[0].items.len(), before);
+    assert!(page::export_pdf(&p, &assets).is_ok());
+}
+
+// --- Images --------------------------------------------------------------------------------------
+
+#[test]
+fn images_normalisees() {
+    let mut a = Assets::default();
+    let enc = |img: image::DynamicImage, f: image::ImageFormat| {
+        let mut o = Cursor::new(Vec::new());
+        img.write_to(&mut o, f).unwrap();
+        o.into_inner()
+    };
+    use image::{DynamicImage, ImageFormat::*};
+    let g = DynamicImage::new_luma8(10, 12);
+    let g16 = DynamicImage::new_rgba16(10, 12);
+    let rgb = DynamicImage::new_rgb8(10, 12);
+    let cases = [
+        enc(g.clone(), Png), enc(g.clone(), Jpeg), enc(g16, Png), enc(rgb.clone(), Gif), enc(rgb.clone(), Bmp), enc(rgb.clone(), WebP), enc(rgb.clone(), Tiff),
+        enc(DynamicImage::new_luma_a8(10, 12), Png), enc(rgb, Png), jpeg(), png(),
+    ];
+    for c in cases {
+        let k = a.import(&c).unwrap();
+        let x = a.get(&k).unwrap().clone();
+        assert!(!x.mips().is_empty());
+        let color = image::load_from_memory(&x.bytes).unwrap().color();
+        assert!(matches!(color, image::ColorType::Rgb8 | image::ColorType::Rgba8), "{color:?}");
+        let scene = scene::Scene { w: 100.0, h: 100.0, ops: vec![scene::Op::Image { asset: k, m: Affine::IDENTITY }] };
+        pdf::write("t", &[scene], &a).unwrap();
+    }
+    assert!(a.import(b"rien").is_err());
+    assert!(a.import(&png()[..40]).is_err());
+    assert!(a.import(b"").is_err());
+}
+
+#[test]
+fn grande_image_reduite() {
+    let mut a = Assets::default();
+    let img = image::RgbImage::new(6000, 1500);
+    let mut o = Cursor::new(Vec::new());
+    img.write_to(&mut o, image::ImageFormat::Png).unwrap();
+    let k = a.import(&o.into_inner()).unwrap();
+    let x = a.get(&k).unwrap();
+    assert_eq!((x.w, x.h), (4096, 1024));
+}
+
+// --- Durées --------------------------------------------------------------------------------------
+
+#[test]
+fn durees() {
+    let ok = [
+        ("3", 3.0), ("2,5 s", 2.5), ("2.5s", 2.5), (" 12 sec ", 12.0), ("1:20", 80.0), ("1:02:03", 3723.0), ("0:03", 3.0), ("1 min 5 s", 65.0),
+        ("1min5", 65.0), ("2 mn", 120.0), ("500 ms", 0.5), ("1 h 2 min 3 s", 3723.0), ("1'20\"", 80.0), ("3 secondes", 3.0), ("0", 0.0), ("3\u{a0}s", 3.0), ("1 MIN", 60.0),
+        ("1h30", 5400.0), ("1 h 30", 5400.0), ("1’20”", 80.0),
+    ];
+    for (t, v) in ok {
+        assert!(parse_duration(t).is_some_and(|x| (x - v).abs() < 1e-9), "« {t} » : {:?}", parse_duration(t));
+    }
+    for t in ["", "   ", "abc", "-3", "3 images", "1:xx", ":", "1.5.2", "s", "∞", "nan", "inf", "1:-5"] {
+        assert_eq!(parse_duration(t), None, "« {t} »");
+    }
+    assert_eq!(format_duration(2.5), "2,5 s");
+    assert_eq!(format_duration(59.96), "1 min 0 s");
+    assert_eq!(format_duration(3723.0), "1 h 2 min 3 s");
+    assert_eq!(display_duration("3"), "3 s");
+    assert_eq!(display_duration("0:03"), "0:03");
+    let mut p = Project::default();
+    p.shots[0].duree = "1:20".into();
+    p.shots[1].duree = "2,5".into();
+    assert!((p.total_seconds() - 82.5).abs() < 1e-9);
+}
+
+// --- Ratio ---------------------------------------------------------------------------------------
+
+fn points(n: &Node) -> Vec<Point> {
+    let mut v = Vec::new();
+    n.walk(&mut |n| {
+        match &n.kind {
+            Kind::Path { paths, .. } => v.extend(paths.iter().flat_map(|s| &s.anchors).flat_map(|a| [Some(a.p), a.hin, a.hout]).flatten()),
+            Kind::Text(t) => v.extend([t.m * Point::ORIGIN, t.m * Point::new(1.0, 1.0)]),
+            Kind::Image(i) => v.extend([i.m * Point::ORIGIN, i.m * Point::new(i.w, i.h)]),
+            Kind::Group { .. } => {}
+        }
+    });
+    v
+}
+
+#[test]
+fn changer_de_ratio_aller_retour() {
+    let (mut p, _) = rich();
+    p.set_ratio(Ratio::PRESETS[0]);
+    let items = &mut p.shots[0].items;
+    items.push(end_frame(Rect::new(300.0, 100.0, 1300.0, 662.5)));
+    let mut turned = end_frame(Rect::new(0.0, 0.0, 800.0, 450.0));
+    turned.transform(Affine::translate((500.0, 300.0)) * Affine::rotate(0.3), RotChange::Add(0.3), false);
+    items.push(turned);
+    let before: Vec<Vec<Point>> = p.shots[0].items.iter().map(points).collect();
+    let mid = |p: &Project| p.shots[0].items[3].bounds().unwrap().center() - p.frame_rect().center();
+    let m0: Vec2 = mid(&p);
+    for r in [Ratio::PRESETS[1], Ratio::PRESETS[3], Ratio::PRESETS[5], Ratio { w: 1.85, h: 1.0 }] {
+        p.set_ratio(r);
+        assert!((mid(&p) - m0).hypot() < 1e-6, "contenu centré en {}", r.label());
+        let mut n = 0;
+        for it in &p.shots[0].items {
+            it.walk(&mut |it| {
+                if it.end_frame {
+                    let o = it.obb().unwrap();
+                    assert!((o.rect.width() / o.rect.height() / r.value() - 1.0).abs() < 1e-6, "cadre de fin en {}", r.label());
+                    n += 1;
+                }
+            });
+        }
+        assert_eq!(n, 3);
+        if r == Ratio::PRESETS[1] {
+            p.set_ratio(Ratio::PRESETS[0]);
+            for (a, b) in before.iter().flatten().zip(p.shots[0].items.iter().map(points).collect::<Vec<_>>().iter().flatten()) {
+                assert!(a.distance(*b) < 1e-6, "{a:?} {b:?}");
+            }
+        }
+    }
+    p.set_ratio(Ratio::PRESETS[0]);
+    for (a, b) in before.iter().flatten().zip(p.shots[0].items.iter().map(points).collect::<Vec<_>>().iter().flatten()) {
+        assert!(a.distance(*b) < 1e-6, "après plusieurs ratios : {a:?} {b:?}");
+    }
+}
+
+// --- Plans ---------------------------------------------------------------------------------------
+
+#[test]
+fn plans() {
+    let mut p = Project::default();
+    let (a, b) = (p.shots[0].id, p.shots[1].id);
+    let c = p.add_shot(99);
+    p.move_shot(0, 3);
+    assert_eq!(p.shots.iter().map(|s| s.id).collect::<Vec<_>>(), vec![b, c, a]);
+    p.move_shot(2, 0);
+    assert_eq!(p.shots.iter().map(|s| s.id).collect::<Vec<_>>(), vec![a, b, c]);
+    p.move_shot(9, 0);
+    p.shots[1].num = Some("1 bis".into());
+    assert_eq!((0..3).map(|i| p.shot_number(i)).collect::<Vec<_>>(), vec!["1", "1 bis", "3"]);
+    let d = p.duplicate_shot(1).unwrap();
+    assert_eq!(p.shot_index(d), Some(2));
+    assert_eq!(p.page_count(), 2);
+    p.shots.clear();
+    assert_eq!(p.page_count(), 1);
+    assert!(page::export_pdf(&p, &Assets::default()).unwrap().starts_with(b"%PDF"));
+}
+
+// --- Dossier de données --------------------------------------------------------------------------
+
+/// Un seul test touche à STORYCRAFT_HOME : les variables d'environnement sont communes au processus.
+#[test]
+fn modeles_presets_reglages() {
+    let home = tmp("home");
+    // SAFETY : aucun autre test de ce binaire ne lit ou n'écrit l'environnement.
+    unsafe { std::env::set_var("STORYCRAFT_HOME", &home) };
+    assert!(templates().is_empty() && user_presets().is_empty() && recoveries().is_empty());
+    assert_eq!(Settings::load(), Settings::default());
+
+    let t = Template { name: "Été / scope : « 2,39 »".into(), setup: rich().0.setup };
+    let path = save_template(&t).unwrap();
+    assert!(path.starts_with(home.join("modeles")) && path.parent() == Some(templates_dir().as_path()));
+    let long = Template { name: "é".repeat(400), setup: Setup::default() };
+    save_template(&long).unwrap();
+    let read: BTreeMap<String, Setup> = templates().into_iter().map(|(_, t)| (t.name, t.setup)).collect();
+    assert_eq!(read.len(), 2);
+    assert_eq!(read[&t.name], t.setup);
+    // Même nom : remplacé.
+    save_template(&Template { setup: Setup::default(), ..t.clone() }).unwrap();
+    assert_eq!(templates().len(), 2);
+    for t in builtin_templates() {
+        assert_eq!(layout(&t.setup).dropped, (0, 0), "{}", t.name);
+    }
+
+    let (p, assets) = rich();
+    let u = UserPreset::new("Mon preset ★".into(), p.shots[0].items.clone(), &assets);
+    assert_eq!(u.images.len(), 2);
+    let a = save_user_preset(&u).unwrap();
+    let b = save_user_preset(&u).unwrap();
+    assert_ne!(a, b, "pas d'écrasement");
+    std::fs::write(presets_dir().join("casse.json"), b"{").unwrap();
+    let list = user_presets();
+    assert_eq!(list.len(), 2, "fichier illisible ignoré");
+    assert_eq!(list[0].1.nodes, u.nodes);
+    let mut fresh = Assets::default();
+    list[0].1.restore_images(&mut fresh);
+    assert_eq!(fresh.0.len(), 2);
+    for (k, x) in &fresh.0 {
+        assert_eq!(x.bytes, assets.get(k).unwrap().bytes);
+    }
+
+    let mut s = Settings { autosave: false, ..Default::default() };
+    for i in 0..15 {
+        s.push_recent(&home.join(format!("{i}.storycraft")));
+    }
+    s.push_recent(&home.join("14.storycraft"));
+    s.save().unwrap();
+    let back = Settings::load();
+    assert_eq!(back, s);
+    assert_eq!(back.recent.len(), 10);
+
+    save(&recovery_dir().join("a.storycraft"), &p, &assets).unwrap();
+    std::fs::write(recovery_dir().join("b.txt"), b"x").unwrap();
+    assert_eq!(recoveries().len(), 1);
+    assert_eq!(load(&recoveries()[0]).unwrap().0, p);
+    let _ = std::fs::remove_dir_all(home);
+}

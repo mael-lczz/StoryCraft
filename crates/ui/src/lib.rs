@@ -1,0 +1,29 @@
+//! Interface de StoryCraft (egui), dans les conventions de la suite ArtCraft.
+
+mod actions;
+mod app;
+mod canvas;
+mod chrome;
+mod commands;
+mod dialogs;
+mod home;
+mod icons;
+#[cfg(target_os = "macos")]
+mod mac;
+mod panels;
+mod state;
+mod theme;
+mod widgets;
+
+pub use app::StoryApp;
+pub use commands::Cmd;
+pub use state::{Tab, Tool};
+
+/// À appeler avant la boucle d'événements (macOS : fichiers ouverts depuis le Finder).
+pub fn install_platform() {
+    #[cfg(target_os = "macos")]
+    mac::install_open_documents();
+}
+
+#[cfg(test)]
+mod tests;
