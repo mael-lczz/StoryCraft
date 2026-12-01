@@ -1,6 +1,7 @@
 //! Vue grille : tous les plans, à réordonner à la souris.
 
 use crate::app::StoryApp;
+use crate::shots::Tile;
 use crate::widgets::*;
 use crate::{commands, theme};
 use egui::{Align, Frame, Layout, Margin, RichText, ScrollArea, Ui, vec2};
@@ -11,6 +12,7 @@ impl StoryApp {
         self.finish_edits();
         self.field_edit = None;
         self.crop = None;
+        self.schedule = false;
         self.grid = !self.grid;
         if let Some(id) = self.active {
             self.reveal_shot(id);
@@ -57,7 +59,7 @@ impl StoryApp {
                         i = row.end;
                         ui.horizontal(|ui| {
                             for k in row {
-                                self.shot_tile(ui, k, w, true);
+                                self.shot_tile(ui, k, w, Tile::Grid);
                             }
                         });
                     }

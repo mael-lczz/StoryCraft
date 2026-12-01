@@ -40,6 +40,8 @@ impl StoryApp {
                 let label = self.project.setup.fields.iter().find(|d| d.id == *f).map_or(f.as_str(), |d| d.label.as_str());
                 format!("{} · {label}", shot(id))
             }
+            Spot::Place(id) => format!("{} · {}", shot(id), tr("Lieu de tournage")),
+            Spot::Day(id) => self.project.days.iter().position(|d| d.id == *id).map_or(String::new(), |k| tf!("Jour {n}", n = k + 1)),
             Spot::Drawn(id, _) => format!("{} · {}", shot(id), tr("Texte dessiné")),
         }
     }

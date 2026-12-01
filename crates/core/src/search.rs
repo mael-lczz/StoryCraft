@@ -21,6 +21,9 @@ pub enum Spot {
     Number(u64),
     Duration(u64),
     Field(u64, String),
+    /// Lieu de tournage.
+    Place(u64),
+    Day(u64),
     /// Texte dessiné dans une case.
     Drawn(u64, NodeId),
 }
@@ -28,7 +31,7 @@ pub enum Spot {
 impl Spot {
     pub fn shot(&self) -> Option<u64> {
         match self {
-            Spot::Number(s) | Spot::Duration(s) | Spot::Field(s, _) | Spot::Drawn(s, _) => Some(*s),
+            Spot::Number(s) | Spot::Duration(s) | Spot::Place(s) | Spot::Field(s, _) | Spot::Drawn(s, _) => Some(*s),
             _ => None,
         }
     }
@@ -99,6 +102,7 @@ fn each(p: &mut Project, f: &mut dyn FnMut(Spot, &mut String)) {
             f(Spot::Number(s.id), n);
         }
         f(Spot::Duration(s.id), &mut s.duree);
+        f(Spot::Place(s.id), &mut s.place);
         for id in &fields {
             if let Some(v) = s.values.get_mut(id) {
                 f(Spot::Field(s.id, id.clone()), v);
@@ -108,6 +112,9 @@ fn each(p: &mut Project, f: &mut dyn FnMut(Spot, &mut String)) {
         for n in &mut s.items {
             drawn(n, shot, f);
         }
+    }
+    for d in &mut p.days {
+        f(Spot::Day(d.id), &mut d.name);
     }
 }
 

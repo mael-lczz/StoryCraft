@@ -121,6 +121,45 @@ impl StoryApp {
         out
     }
 
+    /// Couleur opaque : nuancier et code hexadécimal.
+    pub fn accent_well(&mut self, ui: &mut Ui, color: Rgba) -> Option<Option<Rgba>> {
+        let mut out = None;
+        let (r, resp) = ui.allocate_exact_size(vec2(44.0, 24.0), Sense::click());
+        paint_swatch(ui, r, Some(color), resp.hovered());
+        resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::ColorWell, true, tr("Couleur d'accentuation")));
+        egui::Popup::menu(&resp).close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside).show(|ui| {
+            ui.set_width(168.0);
+            ui.horizontal_wrapped(|ui| {
+                ui.spacing_mut().item_spacing = vec2(4.0, 4.0);
+                for c in SWATCHES {
+                    let (r, s) = ui.allocate_exact_size(vec2(22.0, 22.0), Sense::click());
+                    paint_swatch(ui, r, Some(c), s.hovered() || color == c);
+                    if s.on_hover_text(c.hex()).clicked() {
+                        out = Some(Some(c));
+                    }
+                }
+            });
+            ui.add_space(4.0);
+            if let Some(c) = color_picker(ui, color) {
+                out = Some(Some(c));
+            }
+        });
+        let id = egui::Id::unique("accent-hex");
+        let mut hex = ui.data_mut(|d| d.get_temp::<String>(id)).unwrap_or_else(|| color.hex());
+        let e = ui.add(egui::TextEdit::singleline(&mut hex).id(id.with("edit")).desired_width(84.0).hint_text(tr("#rrvvbb")));
+        if e.changed()
+            && let Some(c) = Rgba::parse(&hex)
+        {
+            out = Some(Some(Rgba::rgb(c.0[0], c.0[1], c.0[2])));
+        }
+        if e.has_focus() {
+            ui.data_mut(|d| d.insert_temp(id, hex));
+        } else {
+            ui.data_mut(|d| d.remove::<String>(id));
+        }
+        out
+    }
+
     /// Couleurs du projet : clic pour choisir, clic droit pour retirer, « + » pour ajouter la couleur courante.
     fn palette_swatches(&mut self, ui: &mut Ui, color: Option<Rgba>, out: &mut Option<Option<Rgba>>) {
         ui.horizontal_wrapped(|ui| {

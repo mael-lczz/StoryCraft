@@ -21,6 +21,8 @@ pub enum Cmd {
     ImportImages,
     ImportCsv,
     ImportShots,
+    ImportPresets,
+    PresetsFolder,
     Versions,
     SaveVersion,
     Export,
@@ -86,6 +88,11 @@ pub enum Cmd {
     Guide(Guide),
     ToggleGhost,
     ToggleGrid,
+    ToggleSchedule,
+    ToggleChanges,
+    Check,
+    Revisions,
+    SaveClean,
     TogglePanels,
     ToggleShots,
     Tool(Tool),
@@ -242,6 +249,7 @@ pub fn default_shortcut(cmd: &Cmd) -> Option<KeyboardShortcut> {
         Cmd::PasteShots => (CMD_SHIFT, Key::K),
         Cmd::ImportImages => (CMD_ALT, Key::I),
         Cmd::ToggleGrid => (CMD_ALT, Key::G),
+        Cmd::ToggleSchedule => (CMD_ALT, Key::P),
         Cmd::ToggleGhost => (CMD_ALT, Key::F),
         Cmd::Guide(Guide::Thirds) => (CMD_ALT, Key::T),
         Cmd::Tool(t) => (Modifiers::NONE, t.key()),
@@ -283,7 +291,7 @@ pub fn bindable() -> Vec<Cmd> {
     v.extend(Guide::ALL.into_iter().skip(1).map(Cmd::Guide));
     v.extend(PageFormat::ALL.map(Cmd::PageFormat));
     v.extend([
-        Cmd::ImportCsv, Cmd::ImportShots, Cmd::Versions, Cmd::SaveVersion, Cmd::ToggleAutosave, Cmd::Crop, Cmd::FillFrame, Cmd::FitFrame,
+        Cmd::ImportCsv, Cmd::ImportShots, Cmd::ImportPresets, Cmd::PresetsFolder, Cmd::Check, Cmd::Revisions, Cmd::SaveClean, Cmd::ToggleChanges, Cmd::Versions, Cmd::SaveVersion, Cmd::ToggleAutosave, Cmd::Crop, Cmd::FillFrame, Cmd::FitFrame,
         Cmd::DeleteShot, Cmd::ShotUp, Cmd::ShotDown, Cmd::SelectAllShots, Cmd::DissolveSequence, Cmd::AutoNumber, Cmd::Fields, Cmd::SaveTemplate,
         Cmd::TogglePanels, Cmd::ToggleShots, Cmd::Shortcuts, Cmd::Agents,
     ]);
@@ -296,7 +304,7 @@ pub const WITH_SHORTCUT: &[Cmd] = &[
     Cmd::PasteInPlace, Cmd::Duplicate, Cmd::Deselect, Cmd::SelectAll, Cmd::Ungroup, Cmd::Group, Cmd::PrevPage, Cmd::NextPage,
     Cmd::ToFront, Cmd::Forward, Cmd::ToBack, Cmd::Backward, Cmd::FlipH, Cmd::FlipV, Cmd::RotateMinus90, Cmd::Rotate90,
     Cmd::SavePreset, Cmd::AddShot, Cmd::DuplicateShot, Cmd::NewSequence, Cmd::CopyShots, Cmd::PasteShots, Cmd::ImportImages, Cmd::Find,
-    Cmd::ToggleGrid, Cmd::ToggleGhost, Cmd::Guide(Guide::Thirds), Cmd::ToggleSnap, Cmd::ZoomIn, Cmd::ZoomOut, Cmd::ZoomFit, Cmd::Zoom100,
+    Cmd::ToggleGrid, Cmd::ToggleSchedule, Cmd::ToggleGhost, Cmd::Guide(Guide::Thirds), Cmd::ToggleSnap, Cmd::ZoomIn, Cmd::ZoomOut, Cmd::ZoomFit, Cmd::Zoom100,
 ];
 
 pub fn label(cmd: &Cmd) -> &'static str {
@@ -313,6 +321,8 @@ pub fn label(cmd: &Cmd) -> &'static str {
         Cmd::ImportImages => tr("Plusieurs images, une par plan…"),
         Cmd::ImportCsv => tr("Découpage technique (CSV)…"),
         Cmd::ImportShots => tr("Plans d'un autre projet…"),
+        Cmd::ImportPresets => tr("Presets (SVG, AI, images, paquets)…"),
+        Cmd::PresetsFolder => tr("Ouvrir le dossier des presets"),
         Cmd::Versions => tr("Historique des versions…"),
         Cmd::SaveVersion => tr("Garder une version maintenant"),
         Cmd::Find => tr("Rechercher et remplacer…"),
@@ -326,6 +336,11 @@ pub fn label(cmd: &Cmd) -> &'static str {
         Cmd::Guide(Guide::Vertical) => tr("Zone sûre 9:16 (réseaux sociaux)"),
         Cmd::ToggleGhost => tr("Calque fantôme du plan précédent"),
         Cmd::ToggleGrid => tr("Vue grille"),
+        Cmd::ToggleSchedule => tr("Plan de tournage"),
+        Cmd::ToggleChanges => tr("Marques des plans changés"),
+        Cmd::Check => tr("Vérifier le projet…"),
+        Cmd::Revisions => tr("Révisions…"),
+        Cmd::SaveClean => tr("Copie à envoyer, sans historique…"),
         Cmd::Tool(t) => t.info().0,
         Cmd::CheckUpdates => tr("Rechercher les mises à jour…"),
         Cmd::Export => tr("Exporter…"),
@@ -416,6 +431,8 @@ pub struct MenuState {
     pub guides: Guides,
     pub ghost: bool,
     pub grid: bool,
+    pub schedule: bool,
+    pub changes: bool,
     /// Change avec les raccourcis.
     pub keys: u64,
 }
@@ -483,12 +500,15 @@ pub fn menus(st: &MenuState) -> Vec<(Top, &'static str, Vec<Entry>)> {
                 chk(Cmd::ToggleAutosave, st.autosave),
                 Sep,
                 i(Cmd::ImportImage),
-                Entry::Sub(tr("Importer").into(), vec![i(Cmd::ImportImages), i(Cmd::ImportCsv), i(Cmd::ImportShots)]),
+                Entry::Sub(tr("Importer").into(), vec![i(Cmd::ImportImages), i(Cmd::ImportCsv), i(Cmd::ImportShots), i(Cmd::ImportPresets)]),
                 Sep,
                 i(Cmd::Versions),
                 i(Cmd::SaveVersion),
+                i(Cmd::Revisions),
                 Sep,
+                i(Cmd::Check),
                 i(Cmd::Export),
+                i(Cmd::SaveClean),
             ],
         ),
         (
@@ -537,6 +557,7 @@ pub fn menus(st: &MenuState) -> Vec<(Top, &'static str, Vec<Entry>)> {
                 i(Cmd::FitFrame),
                 Sep,
                 i(Cmd::SavePreset),
+                i(Cmd::PresetsFolder),
             ],
         ),
         (
@@ -590,6 +611,8 @@ pub fn menus(st: &MenuState) -> Vec<(Top, &'static str, Vec<Entry>)> {
                 i(Cmd::NextPage),
                 Sep,
                 chk(Cmd::ToggleGrid, st.grid),
+                chk(Cmd::ToggleSchedule, st.schedule),
+                chk(Cmd::ToggleChanges, st.changes),
                 Sep,
                 Entry::Sub(tr("Repères de composition").into(), Guide::ALL.into_iter().map(|g| chk(Cmd::Guide(g), g.on(st.guides))).collect()),
                 chk(Cmd::ToggleGhost, st.ghost),

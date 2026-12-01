@@ -16,6 +16,8 @@ enum Column {
     Duration,
     Seconds,
     Status,
+    Place,
+    Day,
     /// Champ du projet, ou à créer, reconnu par son libellé.
     Field(String),
     Skip,
@@ -28,6 +30,8 @@ struct Row {
     duration: String,
     seconds: String,
     status: Status,
+    place: String,
+    day: String,
     /// (libellé, texte)
     values: Vec<(String, String)>,
 }
@@ -155,6 +159,8 @@ fn known(head: &str) -> Option<Column> {
         (is("Durée", &["length", "time", "temps"]), Column::Duration),
         (is("Secondes", &["sec", "secs", "s"]), Column::Seconds),
         (is("Statut", &["etat", "state"]), Column::Status),
+        (is("Lieu de tournage", &["lieux de tournage", "shooting location"]), Column::Place),
+        (is("Jour de tournage", &["jours de tournage", "shooting day"]), Column::Day),
     ];
     list.into_iter().find(|x| x.0).map(|x| x.1)
 }
@@ -176,7 +182,7 @@ fn columns(head: &[String]) -> Vec<Column> {
         let later = |c: &Column| head[i + 1..].iter().any(|x| known(x).as_ref() == Some(c));
         out.push(match known(h) {
             _ if h.is_empty() => Column::Skip,
-            Some(Column::Status) if later(&Column::Status) => Column::Field(h.into()),
+            Some(c @ (Column::Status | Column::Place | Column::Day)) if later(&c) => Column::Field(h.into()),
             Some(c) if !out.contains(&c) => c,
             _ => Column::Field(h.into()),
         });
@@ -213,6 +219,8 @@ pub fn parse_csv(data: &[u8]) -> Result<Table, String> {
                 Column::Duration => r.duration = v,
                 Column::Seconds => r.seconds = v,
                 Column::Status => r.status = status(&v).unwrap_or_default(),
+                Column::Place => r.place = v,
+                Column::Day => r.day = v,
                 Column::Field(l) if !v.is_empty() => r.values.push((l.clone(), v)),
                 _ => {}
             }
@@ -246,7 +254,7 @@ fn add_field(p: &mut Project, label: &str) -> String {
     let mut f = base
         .into_iter()
         .find(|f| Lang::all().any(|l| fold(l.tr(&f.label)) == h) && p.setup.fields.iter().all(|x| x.id != f.id))
-        .unwrap_or_else(|| FieldDef { id: p.setup.new_field_id(), label: label.into(), place: Place::Below, kind: FieldKind::Text, options: Vec::new(), visible: true, lines: 1 });
+        .unwrap_or_else(|| FieldDef { id: p.setup.new_field_id(), label: label.into(), place: Place::Below, kind: FieldKind::Text, options: Vec::new(), visible: true, lines: 1, spoken: None });
     f.label = label.into();
     let id = f.id.clone();
     p.setup.fields.push(f);
@@ -274,7 +282,7 @@ pub fn apply_csv(p: &mut Project, t: &Table, at: usize) -> Report {
     let mut run: Option<(&(String, String), u64)> = None;
     for r in &t.rows {
         let id = src.id();
-        let mut s = Shot { id, status: r.status, ..Default::default() };
+        let mut s = Shot { id, status: r.status, place: r.place.clone(), ..Default::default() };
         s.duree = if r.duration.is_empty() || parse_duration(&r.duration).is_none() && parse_duration(&r.seconds).is_some() {
             r.seconds.clone()
         } else {
@@ -291,7 +299,7 @@ pub fn apply_csv(p: &mut Project, t: &Table, at: usize) -> Report {
             Some(q) => {
                 if run.is_none_or(|x| x.0 != q) {
                     let seq = src.id();
-                    src.sequences.push(Sequence { id: seq, name: if q.1.is_empty() && q.0.parse::<u32>().is_err() { q.0.clone() } else { q.1.clone() } });
+                    src.sequences.push(Sequence { id: seq, target: String::new(), name: if q.1.is_empty() && q.0.parse::<u32>().is_err() { q.0.clone() } else { q.1.clone() } });
                     run = Some((q, seq));
                 }
                 s.seq = run.map(|x| x.1);
@@ -309,6 +317,11 @@ pub fn apply_csv(p: &mut Project, t: &Table, at: usize) -> Report {
         at
     };
     report.shots = insert(p, src, at);
+    for (id, r) in report.shots.iter().zip(&t.rows).filter(|x| !x.1.day.is_empty()) {
+        let known = (0..p.days.len()).find(|k| fold(&p.day_title(*k, p.lang)) == fold(&r.day)).map(|k| p.days[k].id);
+        let day = known.unwrap_or_else(|| p.add_day(&r.day));
+        p.schedule(&[*id], Some(day), None);
+    }
     // Un numéro égal à la numérotation automatique le redevient.
     for id in &report.shots {
         let Some(i) = p.shot_index(*id) else { continue };
@@ -349,6 +362,8 @@ pub fn extract(p: &Project, ids: &[u64]) -> Project {
     let mut out = p.clone();
     out.shots.retain(|s| ids.contains(&s.id));
     out.cover = Cover::default();
+    out.days.clear();
+    out.target.clear();
     out.fix_sequences();
     out
 }
@@ -453,6 +468,18 @@ mod tests {
                 assert_eq!((r.shots.len(), r.fields.len()), (4, 0));
                 assert_eq!(essence(&q), essence(&p), "{} {sep:?}", lang.code());
                 assert!(q.shots[0].num.is_none());
+                // Lieux et jours de tournage aussi.
+                let mut p = p;
+                let ids: Vec<u64> = p.shots.iter().map(|s| s.id).collect();
+                p.shots[1].place = "Studio".into();
+                let (a, b) = (p.add_day(""), p.add_day("Extérieurs"));
+                p.schedule(&ids[..1], Some(a), None);
+                p.schedule(&ids[2..], Some(b), None);
+                let mut q = Project::create(Setup::new(lang), lang, 2);
+                let r = apply_csv(&mut q, &parse_csv(&export::csv(&p, sep)).unwrap(), 0);
+                assert_eq!((r.fields.len(), q.shots[1].place.as_str()), (0, "Studio"));
+                assert_eq!(q.shots.iter().map(|s| q.day_of(s.id).map(|k| q.day_title(k, lang))).collect::<Vec<_>>(), p.shots.iter().map(|s| p.day_of(s.id).map(|k| p.day_title(k, lang))).collect::<Vec<_>>());
+                assert_eq!(essence(&q), essence(&p));
             }
         }
         // Un CSV anglais dans un projet français : les champs d'origine se retrouvent.
@@ -484,7 +511,7 @@ mod tests {
         }
         // Un champ nommé comme une colonne.
         let mut p = Project::create(Setup::default(), Lang::FR, 1);
-        p.setup.fields.push(FieldDef { id: "champ1".into(), label: "Statut".into(), place: Place::Below, kind: FieldKind::Text, options: vec![], visible: true, lines: 1 });
+        p.setup.fields.push(FieldDef { id: "champ1".into(), label: "Statut".into(), place: Place::Below, kind: FieldKind::Text, options: vec![], visible: true, lines: 1, spoken: None });
         p.shots[0].set_value("champ1", "Validé".into());
         p.shots[0].status = Status::Done;
         let mut q = Project { shots: vec![], ..p.clone() };
@@ -495,7 +522,7 @@ mod tests {
     #[test]
     fn plans_d_un_autre_projet() {
         let mut a = sample(Lang::FR);
-        a.setup.fields.push(FieldDef { id: "champ1".into(), label: "Lumière".into(), place: Place::Below, kind: FieldKind::Text, options: vec![], visible: true, lines: 1 });
+        a.setup.fields.push(FieldDef { id: "champ1".into(), label: "Lumière".into(), place: Place::Below, kind: FieldKind::Text, options: vec![], visible: true, lines: 1, spoken: None });
         a.shots[1].set_value("champ1", "Contre-jour".into());
         let mut img = std::io::Cursor::new(Vec::new());
         image::RgbImage::from_pixel(8, 8, image::Rgb([1, 2, 3])).write_to(&mut img, image::ImageFormat::Png).unwrap();
@@ -508,7 +535,7 @@ mod tests {
         let ids: Vec<u64> = a.shots.iter().map(|s| s.id).collect();
 
         let mut b = Project::create(Setup { ratio: Ratio::PRESETS[1], ..Setup::new(Lang::EN) }, Lang::EN, 2);
-        b.setup.fields.push(FieldDef { id: "champ1".into(), label: "Props".into(), place: Place::Below, kind: FieldKind::Text, options: vec![], visible: true, lines: 1 });
+        b.setup.fields.push(FieldDef { id: "champ1".into(), label: "Props".into(), place: Place::Below, kind: FieldKind::Text, options: vec![], visible: true, lines: 1, spoken: None });
         b.shots[0].duree = "4".into();
         let mut assets = Assets::default();
         let clip = extract(&a, &ids[0..3]);

@@ -220,13 +220,16 @@ impl StoryApp {
                 let shots = self.project.shots.len();
                 faint(ui, &tn!(shots, "{n} plan", "{n} plans"));
                 faint(ui, "·");
-                faint(ui, &tf!("Durée totale : {d}", d = format_duration(self.project.total_seconds(), i18n::ui())));
+                let (d, over) = crate::checks::duration_text(self.project.total_seconds(), self.project.target_seconds());
+                let d = if d.is_empty() { format_duration(0.0, i18n::ui()) } else { d };
+                ui.label(RichText::new(tf!("Durée totale : {d}", d = d)).color(if over { theme::warn() } else { theme::faint() }).size(12.0));
                 if let Some(id) = self.active_shot().and_then(|s| s.seq)
                     && let Some(k) = self.project.sequences.iter().position(|s| s.id == id)
                 {
-                    let t = self.project.sequence_seconds(id);
+                    let (t, over) = crate::checks::duration_text(self.project.sequence_seconds(id), self.project.sequence_target(id));
+                    let t = if t.is_empty() { format_duration(0.0, i18n::ui()) } else { t };
                     faint(ui, "·");
-                    faint(ui, &format!("{} ({})", self.project.sequence_title(k, i18n::ui()), format_duration(t, i18n::ui())));
+                    ui.label(RichText::new(format!("{} ({t})", self.project.sequence_title(k, i18n::ui()))).color(if over { theme::warn() } else { theme::faint() }).size(12.0));
                 }
                 let (b, t) = self.layout.dropped;
                 if b + t > 0 {
@@ -245,6 +248,9 @@ impl StoryApp {
                     let on = g.thirds || g.center || g.safe || g.vertical || self.settings.ghost;
                     let b = self.icon_button(ui, "sc-guides", 13.0, on, tr("Repères de composition et calque fantôme"));
                     egui::Popup::menu(&b).close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside).show(|ui| self.guides_menu(ui));
+                    if self.icon_button(ui, "sc-calendar", 13.0, self.schedule, commands::label(&Cmd::ToggleSchedule)).clicked() {
+                        self.run(&ctx, Cmd::ToggleSchedule);
+                    }
                     if self.icon_button(ui, "layout-grid", 13.0, self.grid, commands::label(&Cmd::ToggleGrid)).clicked() {
                         self.run(&ctx, Cmd::ToggleGrid);
                     }

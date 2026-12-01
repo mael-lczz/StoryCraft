@@ -5,6 +5,7 @@ use crate::color::Rgba;
 use crate::fonts::{self, FontId};
 use crate::layout::*;
 use crate::model::*;
+use crate::revision::{self, Extras};
 use crate::scene::{Op, Scene, Stroke};
 use crate::{FRAME_W, Layout};
 use kurbo::{Affine, Rect, Shape};
@@ -380,7 +381,7 @@ pub fn cover(p: &Project, assets: &Assets) -> Scene {
 }
 
 /// Pages de présentation (à partir de 0), précédées de la couverture.
-pub fn presentation(p: &Project, assets: &Assets, pages: &[usize], o: &Presentation) -> Vec<Scene> {
+pub fn presentation(p: &Project, assets: &Assets, pages: &[usize], o: &Presentation, x: &Extras) -> Vec<Scene> {
     let mut shown = p.clone();
     if o.hide_technical {
         shown.setup.fields.iter_mut().filter(|f| f.place == Place::Technical).for_each(|f| f.visible = false);
@@ -388,7 +389,9 @@ pub fn presentation(p: &Project, assets: &Assets, pages: &[usize], o: &Presentat
     let l = crate::layout(&shown.setup);
     let mut out: Vec<Scene> = if o.cover { vec![cover(p, assets)] } else { Vec::new() };
     for i in pages.iter().filter(|i| **i < p.page_count()) {
-        let mut s = build(&shown, &l, assets, *i, None).scene;
+        let mut page = build(&shown, &l, assets, *i, None);
+        revision::decorate(&mut page, p.lang, x);
+        let mut s = page.scene;
         if let Some(k) = p.cover.logo.as_ref().filter(|_| o.logo) {
             logo(&mut s, assets, k, Rect::new(l.page_w - MARGIN - 110.0, l.page_h - 22.0, l.page_w - MARGIN, l.page_h - 6.0), 1.0);
         }
@@ -399,7 +402,7 @@ pub fn presentation(p: &Project, assets: &Assets, pages: &[usize], o: &Presentat
 
 pub fn export_presentation(p: &Project, assets: &Assets, pages: &[usize], o: &Presentation) -> Result<Vec<u8>, String> {
     let title = if p.title.trim().is_empty() { "Storyboard" } else { p.title.trim() };
-    crate::pdf::write(title, p.lang, &presentation(p, assets, pages, o), assets)
+    crate::pdf::write(title, p.lang, &presentation(p, assets, pages, o, &Extras::default()), assets)
 }
 
 /// Toutes les pages.
@@ -418,5 +421,24 @@ pub fn export_pdf_pages(p: &Project, assets: &Assets, pages: &[usize]) -> Result
     let title = if p.title.trim().is_empty() { "Storyboard" } else { p.title.trim() };
     let l = crate::layout(&p.setup);
     let scenes: Vec<Scene> = pages.iter().filter(|i| **i < p.page_count()).map(|i| build(p, &l, assets, *i, None).scene).collect();
+    crate::pdf::write(title, p.lang, &scenes, assets)
+}
+
+/// Pages choisies (à partir de 0), avec ce qu'un envoi y ajoute, suivies de `tail`.
+pub fn export_sent(p: &Project, assets: &Assets, pages: &[usize], present: Option<&Presentation>, x: &Extras, tail: Vec<Scene>) -> Result<Vec<u8>, String> {
+    let title = if p.title.trim().is_empty() { "Storyboard" } else { p.title.trim() };
+    let mut scenes = match present {
+        Some(o) => presentation(p, assets, pages, o, x),
+        None => {
+            let l = crate::layout(&p.setup);
+            let one = |i: &usize| {
+                let mut page = build(p, &l, assets, *i, None);
+                revision::decorate(&mut page, p.lang, x);
+                page.scene
+            };
+            pages.iter().filter(|i| **i < p.page_count()).map(one).collect()
+        }
+    };
+    scenes.extend(tail);
     crate::pdf::write(title, p.lang, &scenes, assets)
 }

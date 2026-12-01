@@ -263,9 +263,39 @@ fn main() {
             let name = format!("format_{page:?}_{o:?}").to_lowercase();
             let scenes = page::scenes(&p, &assets);
             std::fs::write(format!("{dir}/{name}.pdf"), page::export_pdf(&p, &assets).unwrap()).unwrap();
-            let shown = page::presentation(&p, &assets, &[0, 1], &Default::default());
+            let shown = page::presentation(&p, &assets, &[0, 1], &Default::default(), &Default::default());
             std::fs::write(format!("{dir}/{name}_presentation.pdf"), page::export_presentation(&p, &assets, &[0, 1], &Default::default()).unwrap()).unwrap();
-            for (base, list) in [(name.clone(), &scenes), (format!("{name}_presentation"), &shown)] {
+            // Liste imprimable et envoi d'une révision.
+            let ids: Vec<u64> = p.shots.iter().map(|s| s.id).collect();
+            let old = p.clone();
+            let mut past = past::Past::default();
+            past.send(&old, "V1", "").unwrap();
+            for (i, s) in p.shots.iter_mut().enumerate() {
+                s.place = ["Studio", "Parc", ""][i % 3].into();
+                s.duree = "2,5 s".into();
+            }
+            let day = p.add_day("Mardi");
+            p.schedule(&ids[..4], Some(day), None);
+            p.shots.remove(5);
+            p.move_shot(4, 0);
+            p.add_shot(2);
+            let opt = list::Options { status: true, ..list::Options::new(&p) };
+            let table = list::scenes(&p, &assets, &opt);
+            std::fs::write(format!("{dir}/{name}_liste.pdf"), list::export(&p, &assets, &opt).unwrap()).unwrap();
+            let d = revision::diff(&old, &p);
+            let x = revision::Extras { label: Some(revision::stamp("V2", 1_796_000_000_000, p.lang)), marks: d.marks() };
+            let tail = revision::summary(&past.revisions[0], &old, &p, &d, "V2", "Retours du client", 1_796_000_000_000);
+            let mut sent: Vec<scene::Scene> = (0..p.page_count())
+                .map(|i| {
+                    let mut pg = page::build(&p, &layout(&p.setup), &assets, i, None);
+                    revision::decorate(&mut pg, p.lang, &x);
+                    pg.scene
+                })
+                .collect();
+            sent.extend(tail.clone());
+            let all: Vec<usize> = (0..p.page_count()).collect();
+            std::fs::write(format!("{dir}/{name}_revision.pdf"), page::export_sent(&p, &assets, &all, None, &x, tail).unwrap()).unwrap();
+            for (base, list) in [(name.clone(), &scenes), (format!("{name}_presentation"), &shown), (format!("{name}_liste"), &table), (format!("{name}_revision"), &sent)] {
                 for (i, s) in list.iter().enumerate() {
                     raster::render_page(s, &assets, scale).unwrap().save_png(format!("{dir}/{base}_apercu{}.png", i + 1)).unwrap();
                 }

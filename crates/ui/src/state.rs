@@ -116,7 +116,10 @@ pub struct PageKey {
 pub struct FieldEdit {
     pub slot: Slot,
     pub text: String,
+    /// Le champ vient de s'ouvrir.
     pub focus: bool,
+    /// Où le clic qui l'ouvre place le curseur ; `None` : tout le texte est sélectionné.
+    pub at: Option<egui::Pos2>,
     pub popup: bool,
 }
 
@@ -125,6 +128,7 @@ pub struct TextEditing {
     pub shot: u64,
     pub node: NodeId,
     pub focus: bool,
+    pub at: Option<egui::Pos2>,
     pub created: bool,
 }
 
@@ -177,8 +181,8 @@ pub enum After {
     New(Box<Project>),
     Open,
     OpenPath(std::path::PathBuf),
-    /// Version d'un historique, ouverte comme projet sans nom.
-    OpenVersion(std::path::PathBuf),
+    /// Ancien état du projet ouvert, à ouvrir comme projet sans nom.
+    OpenCopy(Box<Project>),
     Home,
     Quit,
     /// Quitter et rouvrir l'app mise à jour.
@@ -195,6 +199,8 @@ pub enum PickTarget {
 pub enum Dialog {
     Update,
     Versions(Box<crate::versions::VersionList>),
+    Revisions(Box<crate::revisions::RevisionList>),
+    Check,
     ImportShots(Box<crate::transfer::ShotPicker>),
     Unsaved(After),
     Name { title: &'static str, text: String, what: NameWhat, focus: bool },
@@ -212,6 +218,12 @@ pub enum NameWhat {
     Template,
     Preset,
     Sequence,
+    /// Durée visée d'une séquence.
+    Target(u64),
+    /// Dossier de presets à créer ou à renommer, preset à renommer (voir `Presets::target`).
+    NewFolder,
+    RenameFolder,
+    RenamePreset,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -235,13 +247,39 @@ pub struct ExportArgs {
     pub sep: char,
     /// PDF de présentation ; `None` : pages de travail.
     pub present: Option<page::Presentation>,
+    /// PDF de la liste de plans.
+    pub list: Option<list::Options>,
+    /// Révision à envoyer avec ce PDF.
+    pub send: Option<Send>,
     pub rate: timeline::Rate,
     /// Durée des plans qui n'en ont pas, en secondes.
     pub fallback: f64,
 }
 
+impl ExportArgs {
+    pub fn new(p: &Project) -> Self {
+        ExportArgs { format: Format::Pdf, pages: String::new(), selected: false, width: 1920, sep: p.lang.csv(), present: None, list: None, send: None, rate: timeline::Rate::DEFAULT, fallback: 3.0 }
+    }
+}
+
+/// Envoi d'une révision : ce qui s'ajoute aux pages.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Send {
+    pub name: String,
+    pub note: String,
+    /// Version et date au bas des pages.
+    pub label: bool,
+    /// Repère sur les plans changés.
+    pub marks: bool,
+    /// Page « Changements depuis… ».
+    pub summary: bool,
+}
+
 #[derive(Clone, PartialEq)]
 pub enum ConfirmWhat {
+    DeleteRevision(u64),
+    /// Dossier de presets.
+    DeleteFolder(String),
     DeleteFile(std::path::PathBuf),
     DeleteField(usize),
     OverwriteTemplate(String),

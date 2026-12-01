@@ -4,6 +4,7 @@ use std::collections::{BTreeMap, hash_map::DefaultHasher};
 use std::hash::{Hash, Hasher};
 use std::sync::{Arc, OnceLock};
 
+use crate::past::Past;
 use image::metadata::Cicp;
 use image::{ConvertColorOptions, DynamicImage, ImageDecoder, ImageFormat, ImageReader};
 
@@ -52,8 +53,9 @@ fn to_pixmap(img: &image::RgbaImage) -> Option<tiny_skia::Pixmap> {
     Some(p)
 }
 
+/// Ce qui accompagne un projet dans son fichier, hors de l'annulation : ses images et son passé.
 #[derive(Clone, Default)]
-pub struct Assets(pub BTreeMap<String, Arc<Asset>>);
+pub struct Assets(pub BTreeMap<String, Arc<Asset>>, pub Past);
 
 impl Assets {
     pub fn get(&self, key: &str) -> Option<&Arc<Asset>> {
@@ -62,7 +64,7 @@ impl Assets {
 
     /// Les images citées, partagées avec l'original.
     pub fn subset(&self, keys: &[String]) -> Assets {
-        Assets(keys.iter().filter_map(|k| Some((k.clone(), self.0.get(k)?.clone()))).collect())
+        Assets(keys.iter().filter_map(|k| Some((k.clone(), self.0.get(k)?.clone()))).collect(), Past::default())
     }
 
     /// Importe une image (PNG, JPEG, WebP, GIF, BMP, TIFF) et renvoie sa clé.

@@ -36,7 +36,7 @@ fn field_sets() -> Vec<(&'static str, Vec<FieldDef>)> {
     .into_iter()
     .enumerate()
     {
-        many.push(FieldDef { id: format!("champ{i}"), label: label.into(), place, kind: FieldKind::Text, options: vec![], visible: true, lines });
+        many.push(FieldDef { id: format!("champ{i}"), label: label.into(), place, kind: FieldKind::Text, options: vec![], visible: true, lines, spoken: None });
     }
     vec![("tous", all), ("peu", few), ("aucun", none), ("textes", below), ("techniques", tech), ("seize", many)]
 }
@@ -379,7 +379,7 @@ fn presentation() {
         image::RgbImage::from_pixel(40, 20, image::Rgb([200, 0, 0])).write_to(&mut img, image::ImageFormat::Png).unwrap();
         p.cover.logo = Some(a.import(&img.into_inner()).unwrap());
         let before = p.clone();
-        let all = presentation(&p, &a, &[0, 1, 2], &Presentation::default());
+        let all = presentation(&p, &a, &[0, 1, 2], &Presentation::default(), &Default::default());
         assert_eq!(all.len(), 4);
         let has = |s: &scene::Scene, t: &str| s.ops.iter().any(|o| matches!(o, scene::Op::Text { text, .. } if text.contains(t)));
         let images = |s: &scene::Scene| s.ops.iter().filter(|o| matches!(o, scene::Op::Image { .. })).count();
@@ -392,7 +392,7 @@ fn presentation() {
                 assert!(c[4] >= 0.0 && c[5] > 0.0 && c[5] < all[0].h, "{format:?}");
             }
         }
-        let plain = presentation(&p, &a, &[1], &Presentation { cover: false, logo: false, hide_technical: false });
+        let plain = presentation(&p, &a, &[1], &Presentation { cover: false, logo: false, hide_technical: false }, &Default::default());
         assert_eq!((plain.len(), images(&plain[0])), (1, 0));
         assert_eq!(p, before);
         assert!(page::export_presentation(&p, &a, &[0], &Presentation::default()).unwrap().starts_with(b"%PDF"));
@@ -425,4 +425,95 @@ fn opacite_d_un_bloc() {
     p.shots[0].items = vec![both];
     assert!(near(at(&p, 230.0), [127, 127, 127]) && near(at(&p, 500.0), [255, 127, 127]));
     assert!(page::export_pdf(&p, &a).is_ok());
+}
+
+/// La liste imprimable ne déborde jamais, dans tous les formats, et montre tous les plans.
+#[test]
+fn liste_imprimable() {
+    for format in PageFormat::ALL {
+        for o in [Orientation::Portrait, Orientation::Landscape] {
+            for ratio in [Ratio::PRESETS[0], Ratio::PRESETS[1], Ratio::PRESETS[5]] {
+                let setup = Setup { page: format, orientation: o, ratio, ..Setup::default() };
+                let mut p = Project::create(setup, Lang::FR, 37);
+                p.title = "Un titre de projet assez long pour devoir être raccourci en tête de page, c'est certain".into();
+                let ids: Vec<u64> = p.shots.iter().map(|s| s.id).collect();
+                p.make_sequence(&ids[2..9], "Cuisine");
+                for (i, s) in p.shots.iter_mut().enumerate() {
+                    s.duree = "2,5 s".into();
+                    s.place = ["Studio", "", "Parc de la Villette, entrée nord"][i % 3].into();
+                    s.set_value("action", "Elle entre, hésite, pose son sac et regarde par la fenêtre. ".repeat(1 + i % 5));
+                    s.set_value("valeur", "Plan rapproché poitrine".into());
+                }
+                p.shots[5].set_value("action", "interminable ".repeat(900));
+                let (a, b) = (p.add_day("Mardi"), p.add_day(""));
+                p.schedule(&ids[..10], Some(a), None);
+                p.schedule(&ids[10..20], Some(b), None);
+                let mut opt = list::Options::new(&p);
+                opt.status = true;
+                for shooting in [false, true] {
+                    opt.shooting = shooting;
+                    let name = format!("{format:?} {o:?} {:?} {shooting}", ratio.value());
+                    let pages = list::scenes(&p, &Assets::default(), &opt);
+                    let l = layout::page_size(format, o);
+                    let mut numbers = std::collections::HashSet::new();
+                    for s in &pages {
+                        assert_eq!((s.w, s.h), l);
+                        for op in &s.ops {
+                            match op {
+                                scene::Op::Text { text, font, size, m, .. } => {
+                                    let c = m.as_coeffs();
+                                    let w = fonts::width(*font, *size, text);
+                                    assert!(c[4] >= 0.0 && c[4] + w <= s.w + 0.5 && c[5] <= s.h && c[5] >= 0.0, "{name} : « {text} » {c:?} {w}");
+                                    if *font == fonts::FontId::SemiBold {
+                                        numbers.insert(text.clone());
+                                    }
+                                }
+                                scene::Op::Path { path, .. } => {
+                                    let b = kurbo::Shape::bounding_box(path);
+                                    assert!(b.x0 >= -0.1 && b.y0 >= -0.1 && b.x1 <= s.w + 0.1 && b.y1 <= s.h + 0.1, "{name} {b:?}");
+                                }
+                                _ => {}
+                            }
+                        }
+                    }
+                    for i in 0..p.shots.len() {
+                        assert!(numbers.contains(&p.shot_number(i)), "{name} : plan {}", p.shot_number(i));
+                    }
+                    assert!(pages.len() >= 3, "{name}");
+                }
+                assert!(list::export(&p, &Assets::default(), &opt).unwrap().starts_with(b"%PDF"));
+            }
+        }
+    }
+    // Trop de champs : ceux qui n'ont pas de place sont signalés.
+    let p = Project::create(Setup::default(), Lang::FR, 2);
+    let mut o = list::Options::new(&p);
+    assert_eq!(list::dropped(&p, &o), 0);
+    o.fields = p.setup.fields.iter().map(|f| f.id.clone()).collect();
+    assert!(list::dropped(&p, &o) > 0);
+    o.fields.clear();
+    assert!(!list::scenes(&p, &Assets::default(), &o).is_empty());
+}
+
+/// Les repères d'un envoi n'apparaissent que sur demande, et dans la page.
+#[test]
+fn reperes_de_revision() {
+    let p = Project::create(Setup { per_page: 4, ..Setup::default() }, Lang::FR, 4);
+    let l = layout(&p.setup);
+    let plain = page::build(&p, &l, &Assets::default(), 0, None);
+    let mut marked = plain.clone();
+    revision::decorate(&mut marked, p.lang, &Default::default());
+    assert_eq!(plain.scene.ops.len(), marked.scene.ops.len());
+    let x = revision::Extras { label: Some(revision::stamp("V2", 0, p.lang)), marks: [(p.shots[0].id, revision::Kind::New), (p.shots[3].id, revision::Kind::Changed)].into() };
+    revision::decorate(&mut marked, p.lang, &x);
+    assert_eq!(marked.scene.ops.len(), plain.scene.ops.len() + 5);
+    for op in &marked.scene.ops[plain.scene.ops.len()..] {
+        if let scene::Op::Path { path, .. } = op {
+            let b = kurbo::Shape::bounding_box(path);
+            assert!(b.x0 > 2.0 && b.x1 < l.page_w && marked.cells.iter().all(|c| c.frame.intersect(b).area() <= 0.0), "{b:?}");
+        }
+    }
+    let pages: Vec<usize> = vec![0];
+    let pdf = page::export_sent(&p, &Assets::default(), &pages, Some(&Default::default()), &x, Vec::new()).unwrap();
+    assert!(pdf.starts_with(b"%PDF"));
 }

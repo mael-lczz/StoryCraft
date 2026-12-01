@@ -9,6 +9,8 @@ fn server() -> Server {
     static HOME: std::sync::Once = std::sync::Once::new();
     // SAFETY: fait une seule fois, avant toute lecture de la variable par les tests.
     HOME.call_once(|| unsafe { std::env::set_var("STORYCRAFT_HOME", std::env::temp_dir().join(format!("storycraft-mcp-home-{}", std::process::id()))) });
+    // Un test qui passe en anglais ne change pas la langue des autres.
+    storycraft_core::i18n::set_ui(storycraft_core::Lang::FR);
     let mut s = Session::default();
     Server::new(Box::new(move |n: &str, a: &Value| tools::call(&mut s, n, a)))
 }
@@ -348,4 +350,70 @@ fn nouveautes_v03() {
     assert!(try_call(&mut s, "import_shots", json!({"path": file, "shot_ids": [9999]})).is_err());
     call(&mut s, "undo", json!({}));
     assert_eq!(call(&mut s, "get_project", json!({}))["shots"].as_array().unwrap().len(), 2);
+}
+
+#[test]
+fn nouveautes_v04() {
+    let mut s = server();
+    let d = dir("v04");
+    let r = call(&mut s, "new_project", json!({"title": "Pub", "target_duration": "10 s", "voice_rate": 150, "shots": [
+        {"duration": "2", "place": "Studio", "sequence": "Rue", "values": {"voix": "mot ".repeat(20)}},
+        {"duration": "20", "sequence": "Fin", "values": {"action": "Paul sort"}},
+        {"values": {"action": "Noir"}},
+    ]}));
+    assert_eq!((r["target_duration"].as_str(), r["voice_rate"].as_u64(), r["shots"][0]["place"].as_str()), (Some("10 s"), Some(150), Some("Studio")));
+    let ids: Vec<u64> = r["shots"].as_array().unwrap().iter().map(|x| x["shot_id"].as_u64().unwrap()).collect();
+    assert!(try_call(&mut s, "set_layout", json!({"target_duration": "longtemps"})).is_err());
+    assert!(try_call(&mut s, "set_layout", json!({"voice_rate": 5})).is_err());
+    // Contrôle.
+    let r = call(&mut s, "check_project", json!({}));
+    let checks: Vec<&str> = r["issues"].as_array().unwrap().iter().map(|x| x["check"].as_str().unwrap()).collect();
+    for c in ["empty_frame", "no_duration", "voice", "target"] {
+        assert!(checks.contains(&c), "{checks:?}");
+    }
+    assert_eq!((r["voices"][0]["seconds"].as_f64(), r["voices"][0]["over"].as_f64()), (Some(8.0), Some(6.0)));
+    // Durée visée d'une séquence, gardée d'un appel à l'autre.
+    let seqs = |t: Option<&str>| {
+        let mut a = json!({"name": "Rue", "shot_ids": [ids[0]]});
+        if let Some(t) = t {
+            a["target_duration"] = t.into();
+        }
+        json!({"sequences": [a, {"name": "Fin", "shot_ids": [ids[1], ids[2]]}]})
+    };
+    call(&mut s, "set_sequences", seqs(Some("3 s")));
+    let r = call(&mut s, "set_sequences", seqs(None));
+    assert_eq!(r["sequences"][0]["target_duration"], "3 s");
+    // Plan de tournage et liste.
+    let r = call(&mut s, "set_schedule", json!({"days": [{"name": "Mardi", "date": "12 mars", "shot_ids": [ids[1], ids[0]]}, {"shot_ids": []}]}));
+    assert_eq!((r["days"][0]["shot_ids"].clone(), r["days"][1]["name"].as_str(), r["unplanned_shot_ids"].clone()), (json!([ids[1], ids[0]]), Some("Jour 2"), json!([ids[2]])));
+    assert!(try_call(&mut s, "set_schedule", json!({"days": [{"shot_ids": [ids[0], ids[0]]}]})).is_err());
+    assert!(try_call(&mut s, "set_schedule", json!({"days": [{"shot_ids": [9999]}]})).is_err());
+    assert_eq!(call(&mut s, "get_project", json!({}))["schedule"]["days"][0]["date"], "12 mars");
+    let pdf = d.join("liste.pdf");
+    let r = call(&mut s, "export_shot_list", json!({"path": pdf, "fields": ["Action"], "status": true}));
+    assert_eq!((r["shots"].as_u64(), r["fields_without_room"].as_u64()), (Some(3), Some(0)));
+    assert!(std::fs::read(&pdf).unwrap().starts_with(b"%PDF"));
+    assert!(try_call(&mut s, "export_shot_list", json!({"path": pdf})).is_err(), "le fichier existe");
+    assert!(try_call(&mut s, "export_shot_list", json!({"path": d.join("x.pdf"), "order": "autre"})).is_err());
+    // Champ lu.
+    call(&mut s, "set_fields", json!({"fields": [{"id": "voix", "spoken": false}]}));
+    assert_eq!(call(&mut s, "check_project", json!({}))["voices"], json!([]));
+    // Révisions.
+    assert!(call(&mut s, "get_changes", json!({}))["hint"].is_string());
+    let f = d.join("pub.storycraft");
+    call(&mut s, "save_project", json!({"path": f}));
+    let (p, mut a) = storycraft_core::store::load(&f).unwrap();
+    a.1.send(&p, "V1", "").unwrap();
+    storycraft_core::store::save(&f, &p, &a).unwrap();
+    call(&mut s, "open_project", json!({"path": f}));
+    call(&mut s, "update_shots", json!({"shots": [{"shot_id": ids[1], "duration": "4", "place": "Parc"}]}));
+    call(&mut s, "delete_shots", json!({"shot_ids": [ids[2]]}));
+    let r = call(&mut s, "get_changes", json!({}));
+    assert_eq!((r["since"].as_str(), r["shots"][0]["change"].as_str(), r["shots"][0]["what"].clone(), r["removed"].as_array().unwrap().len()), (Some("V1"), Some("changed"), json!(["durée"]), 1));
+    assert!(try_call(&mut s, "get_changes", json!({"revision": "V9"})).is_err());
+    // Un agent ne perd pas le passé du projet en l'enregistrant.
+    call(&mut s, "save_project", json!({}));
+    assert_eq!(storycraft_core::store::load(&f).unwrap().1.1.revisions.len(), 1);
+    call(&mut s, "set_schedule", json!({"days": []}));
+    assert_eq!(call(&mut s, "get_project", json!({}))["schedule"]["days"], json!([]));
 }

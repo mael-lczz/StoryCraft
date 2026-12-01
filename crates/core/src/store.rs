@@ -1,42 +1,92 @@
 //! Fichiers : projets `.storycraft`, modèles, presets personnels, réglages, récupération.
 
 use crate::assets::Assets;
+use crate::color::Rgba;
 use crate::i18n::{self, Lang};
 use crate::model::*;
 use crate::node::{Kind, Node, Style};
 use crate::{tf, tr};
 use base64::Engine;
 use serde::{Deserialize, Serialize};
-use std::collections::BTreeMap;
+use crate::past::{Frozen, Past};
+use std::collections::{BTreeMap, BTreeSet};
 use std::io::{Cursor, Read, Write};
 use std::path::{Path, PathBuf};
-use std::time::{Duration, SystemTime};
+use std::time::SystemTime;
 
 pub const EXT: &str = "storycraft";
 const MANIFEST: &str = "project.json";
 const MAX_JSON: u64 = 256 << 20;
 const MAX_ASSET: u64 = 256 << 20;
+const PAST: &str = "past.json";
+/// Plus gros état passé accepté à la lecture.
+const MAX_PAST: u64 = 64 << 20;
 
 // --- Projet --------------------------------------------------------------------------------------
 
-/// Conteneur zip : `project.json` et `images/<clé>.(png|jpg)`.
+/// Conteneur zip : `project.json`, `images/<clé>.(png|jpg)` et le passé du projet (`past.json`, `past/`).
 pub fn encode(p: &Project, assets: &Assets) -> Result<Vec<u8>, String> {
     let err = |e: zip::result::ZipError| tf!("Écriture impossible : {e}", e = e);
-    let fixed = finite(p);
-    let p = fixed.as_ref().unwrap_or(p);
     let mut z = zip::ZipWriter::new(Cursor::new(Vec::new()));
-    let deflate = zip::write::SimpleFileOptions::default().compression_method(zip::CompressionMethod::Deflated);
-    let store = zip::write::SimpleFileOptions::default().compression_method(zip::CompressionMethod::Stored);
-    z.start_file(MANIFEST, deflate).map_err(err)?;
-    let json = serde_json::to_vec_pretty(p).map_err(|e| e.to_string())?;
-    z.write_all(&json).map_err(|e| e.to_string())?;
-    for key in p.used_assets() {
+    write_manifest(&mut z, p)?;
+    let keys: BTreeSet<String> = p.used_assets().into_iter().chain(assets.1.images().cloned()).collect();
+    for key in keys {
         if let Some(a) = assets.get(&key) {
-            z.start_file(format!("images/{key}.{}", a.ext()), store).map_err(err)?;
+            z.start_file(format!("images/{key}.{}", a.ext()), stored()).map_err(err)?;
             z.write_all(&a.bytes).map_err(|e| e.to_string())?;
         }
     }
+    if !assets.1.is_empty() {
+        let (index, files) = assets.1.pack();
+        z.start_file(PAST, deflated()).map_err(err)?;
+        z.write_all(&serde_json::to_vec(&index).map_err(|e| e.to_string())?).map_err(|e| e.to_string())?;
+        // Déjà compressés.
+        for (name, data) in files {
+            z.start_file(name, stored()).map_err(err)?;
+            z.write_all(&data).map_err(|e| e.to_string())?;
+        }
+    }
     Ok(z.finish().map_err(err)?.into_inner())
+}
+
+fn deflated() -> zip::write::SimpleFileOptions {
+    zip::write::SimpleFileOptions::default().compression_method(zip::CompressionMethod::Deflated)
+}
+fn stored() -> zip::write::SimpleFileOptions {
+    zip::write::SimpleFileOptions::default().compression_method(zip::CompressionMethod::Stored)
+}
+
+fn write_manifest(z: &mut zip::ZipWriter<Cursor<Vec<u8>>>, p: &Project) -> Result<(), String> {
+    let fixed = finite(p);
+    let json = serde_json::to_vec_pretty(fixed.as_ref().unwrap_or(p)).map_err(|e| e.to_string())?;
+    z.start_file(MANIFEST, deflated()).map_err(|e| tf!("Écriture impossible : {e}", e = e))?;
+    z.write_all(&json).map_err(|e| e.to_string())
+}
+
+/// Le projet seul, sans images ni passé.
+pub(crate) fn encode_bare(p: &Project) -> Result<Vec<u8>, String> {
+    let mut z = zip::ZipWriter::new(Cursor::new(Vec::new()));
+    write_manifest(&mut z, p)?;
+    Ok(z.finish().map_err(|e| tf!("Écriture impossible : {e}", e = e))?.into_inner())
+}
+
+pub(crate) fn decode_bare(data: &[u8]) -> Result<Project, String> {
+    let bad = tr("Ce fichier n'est pas un projet StoryCraft valide.");
+    let mut z = zip::ZipArchive::new(Cursor::new(data)).map_err(|_| bad.to_string())?;
+    read_manifest(&mut z)
+}
+
+fn read_manifest(z: &mut zip::ZipArchive<Cursor<&[u8]>>) -> Result<Project, String> {
+    let bad = tr("Ce fichier n'est pas un projet StoryCraft valide.");
+    let mut json = Vec::new();
+    z.by_name(MANIFEST).map_err(|_| bad.to_string())?.take(MAX_JSON).read_to_end(&mut json).map_err(|e| e.to_string())?;
+    let version = serde_json::from_slice::<serde_json::Value>(&json).map_err(|e| format!("{bad} ({e})"))?["format"].as_u64().unwrap_or(0);
+    if version > FORMAT_VERSION as u64 {
+        return Err(tr("Ce projet vient d'une version plus récente de StoryCraft.").into());
+    }
+    let mut p: Project = serde_json::from_slice(&json).map_err(|e| format!("{bad} ({e})"))?;
+    sanitize(&mut p);
+    Ok(p)
 }
 
 /// Le JSON ne sait pas écrire NaN ni l'infini : un objet dégénéré (indessinable) rendrait le fichier
@@ -85,14 +135,7 @@ fn finite(p: &Project) -> Option<Project> {
 pub fn decode(data: &[u8]) -> Result<(Project, Assets), String> {
     let bad = tr("Ce fichier n'est pas un projet StoryCraft valide.");
     let mut z = zip::ZipArchive::new(Cursor::new(data)).map_err(|_| bad.to_string())?;
-    let mut json = Vec::new();
-    z.by_name(MANIFEST).map_err(|_| bad.to_string())?.take(MAX_JSON).read_to_end(&mut json).map_err(|e| e.to_string())?;
-    let version = serde_json::from_slice::<serde_json::Value>(&json).map_err(|e| format!("{bad} ({e})"))?["format"].as_u64().unwrap_or(0);
-    if version > FORMAT_VERSION as u64 {
-        return Err(tr("Ce projet vient d'une version plus récente de StoryCraft.").into());
-    }
-    let mut p: Project = serde_json::from_slice(&json).map_err(|e| format!("{bad} ({e})"))?;
-    sanitize(&mut p);
+    let p = read_manifest(&mut z)?;
     let mut assets = Assets::default();
     for i in 0..z.len() {
         let f = z.by_index(i).map_err(|e| e.to_string())?;
@@ -102,7 +145,21 @@ pub fn decode(data: &[u8]) -> Result<(Project, Assets), String> {
         f.take(MAX_ASSET).read_to_end(&mut b).map_err(|e| e.to_string())?;
         assets.restore(&key, b)?;
     }
+    assets.1 = read_past(&mut z);
     Ok((p, assets))
+}
+
+/// Le passé du projet ; un passé abîmé n'empêche jamais d'ouvrir le projet.
+fn read_past(z: &mut zip::ZipArchive<Cursor<&[u8]>>) -> Past {
+    let mut total = 0;
+    let mut read = |z: &mut zip::ZipArchive<Cursor<&[u8]>>, name: &str| {
+        let mut b = Vec::new();
+        z.by_name(name).ok()?.take(MAX_PAST).read_to_end(&mut b).ok()?;
+        total += b.len() as u64;
+        (total < MAX_PAST * 8).then_some(b)
+    };
+    let Some(index) = read(z, PAST).and_then(|b| serde_json::from_slice(&b).ok()) else { return Past::default() };
+    Past::unpack(index, |name| read(z, name))
 }
 
 /// Répare ce qu'un fichier retouché à la main pourrait casser.
@@ -116,6 +173,12 @@ fn sanitize(p: &mut Project) {
     }
     p.format = FORMAT_VERSION;
     let mut max = p.sequences.iter().map(|s| s.id).max().unwrap_or(0);
+    for d in &p.days {
+        max = max.max(d.id);
+    }
+    if !(40..=600).contains(&p.voice_rate) {
+        p.voice_rate = VOICE_RATE;
+    }
     for s in &mut p.shots {
         max = max.max(s.id);
         for n in &mut s.items {
@@ -173,7 +236,7 @@ pub fn data_dir() -> PathBuf {
 fn read_json<T: serde::de::DeserializeOwned>(path: &Path) -> Option<T> {
     serde_json::from_slice(&std::fs::read(path).ok()?).ok()
 }
-fn write_json<T: Serialize>(path: &Path, v: &T) -> Result<(), String> {
+pub(crate) fn write_json<T: Serialize>(path: &Path, v: &T) -> Result<(), String> {
     write_atomic(path, &serde_json::to_vec_pretty(v).map_err(|e| e.to_string())?)
 }
 
@@ -221,6 +284,8 @@ pub struct Settings {
     /// Suggestions des champs d'origine des nouveaux projets, par langue puis par champ.
     pub suggestions: BTreeMap<String, BTreeMap<String, Vec<String>>>,
     pub theme: Theme,
+    /// Couleur d'accentuation de l'interface ; `None` : l'orange d'origine.
+    pub accent: Option<Rgba>,
     /// Dossiers proposés ; `None` : le dernier utilisé.
     pub save_dir: Option<PathBuf>,
     pub export_dir: Option<PathBuf>,
@@ -236,6 +301,12 @@ pub struct Settings {
     pub ghost_opacity: f64,
     /// Nombre de versions gardées par projet ; 0 : aucune.
     pub versions: usize,
+    /// Dossier des presets personnels ; `None` : celui de l'app.
+    pub presets_dir: Option<PathBuf>,
+    /// Contrôles d'avant export désactivés.
+    pub checks_off: BTreeSet<String>,
+    /// Marques des plans changés depuis la dernière révision.
+    pub show_changes: bool,
     pub check_updates: bool,
     /// La recherche de mises à jour a déjà été proposée.
     pub updates_asked: bool,
@@ -259,6 +330,7 @@ impl Default for Settings {
             text_size: 60.0,
             suggestions: BTreeMap::new(),
             theme: Theme::Dark,
+            accent: None,
             save_dir: None,
             export_dir: None,
             autosave_delay: 4,
@@ -268,6 +340,9 @@ impl Default for Settings {
             ghost: false,
             ghost_opacity: 0.25,
             versions: 40,
+            presets_dir: None,
+            checks_off: BTreeSet::new(),
+            show_changes: true,
             check_updates: false,
             updates_asked: false,
             last_check: 0,
@@ -315,7 +390,7 @@ impl Settings {
     }
 }
 
-fn file_stem(name: &str) -> String {
+pub(crate) fn file_stem(name: &str) -> String {
     let s: String = name.chars().map(|c| if c.is_alphanumeric() || c == '-' || c == ' ' { c } else { '_' }).collect();
     let s: String = s.trim().chars().take(60).collect::<String>().trim_end().to_string();
     if s.is_empty() { tr("sans-nom").into() } else { s }
@@ -444,7 +519,7 @@ pub fn builtin_templates() -> Vec<Template> {
 
 // --- Presets personnels --------------------------------------------------------------------------
 
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct UserPreset {
     pub name: String,
     pub nodes: Vec<Node>,
@@ -476,20 +551,18 @@ impl UserPreset {
     }
 }
 
-pub fn presets_dir() -> PathBuf {
+pub fn default_presets_dir() -> PathBuf {
     data_dir().join("presets")
 }
+/// Dossier des presets personnels choisi dans les paramètres.
+pub fn presets_dir() -> PathBuf {
+    Settings::load().presets_dir.unwrap_or_else(default_presets_dir)
+}
 pub fn user_presets() -> Vec<(PathBuf, UserPreset)> {
-    list_json(&presets_dir())
+    crate::library::scan(&presets_dir()).presets
 }
 pub fn save_user_preset(p: &UserPreset) -> Result<PathBuf, String> {
-    let stem = file_stem(&p.name);
-    let path = (1..)
-        .map(|i| presets_dir().join(if i == 1 { format!("{stem}.json") } else { format!("{stem} {i}.json") }))
-        .find(|p| !p.exists())
-        .unwrap();
-    write_json(&path, p)?;
-    Ok(path)
+    crate::library::save(&presets_dir(), "", p)
 }
 
 // --- Récupération --------------------------------------------------------------------------------
@@ -511,117 +584,44 @@ pub fn recoveries() -> Vec<PathBuf> {
     v.into_iter().rev().map(|x| x.1).collect()
 }
 
-// --- Historique de versions ----------------------------------------------------------------------
+// --- Historique gardé hors du fichier par la version 0.3 -----------------------------------------
 
-/// Écart minimal entre deux versions, à la sauvegarde automatique et à l'enregistrement.
-pub const VERSION_GAP_AUTO: Duration = Duration::from_secs(600);
-pub const VERSION_GAP_SAVE: Duration = Duration::from_secs(60);
-
-pub fn versions_dir() -> PathBuf {
-    data_dir().join("versions")
-}
-
-/// Dossier des versions du projet enregistré dans `path`.
-fn version_dir(path: &Path) -> PathBuf {
+/// Dossier des versions que la 0.3 gardait pour le projet enregistré dans `path`.
+fn legacy_dir(path: &Path) -> PathBuf {
     let path = std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
-    // FNV-1a : le même d'une version de l'app à l'autre.
+    // FNV-1a.
     let hash = path.to_string_lossy().bytes().fold(0xcbf29ce484222325u64, |h, b| (h ^ b as u64).wrapping_mul(0x100000001b3));
-    versions_dir().join(format!("{hash:016x}"))
+    data_dir().join("versions").join(format!("{hash:016x}"))
 }
 
-#[derive(Clone, Debug, PartialEq)]
-pub struct Version {
-    pub file: PathBuf,
-    pub when: SystemTime,
-}
-
-/// Versions du projet enregistré dans `path`, de la plus récente à la plus ancienne.
-pub fn versions(path: &Path) -> Vec<Version> {
-    let mut v: Vec<Version> = std::fs::read_dir(version_dir(path))
-        .into_iter()
-        .flatten()
-        .flatten()
-        .filter_map(|e| {
-            let file = e.path();
-            let ms: u64 = file.file_name()?.to_str()?.strip_suffix(&format!(".{EXT}"))?.parse().ok()?;
-            Some(Version { file, when: SystemTime::UNIX_EPOCH + Duration::from_millis(ms) })
-        })
-        .collect();
-    v.sort_by_key(|x| std::cmp::Reverse(x.when));
-    v
-}
-
-/// Garde une version du projet, si la dernière a plus de `gap` et diffère. Les images, communes à toutes les
-/// versions, ne sont écrites qu'une fois.
-pub fn keep_version(path: &Path, p: &Project, assets: &Assets, gap: Duration, max: usize) -> Result<bool, String> {
+/// Reprend dans `assets` l'historique gardé par la 0.3 ; renvoie les instants repris.
+pub fn adopt_legacy(path: &Path, assets: &mut Assets, max: usize) -> Vec<u64> {
     if max == 0 {
-        return Ok(false);
+        return Vec::new();
     }
-    let list = versions(path);
-    let now = SystemTime::now();
-    if list.first().is_some_and(|v| now.duration_since(v.when).unwrap_or_default() < gap) {
-        return Ok(false);
-    }
-    let data = encode(p, &Assets::default())?;
-    if list.first().is_some_and(|v| std::fs::read(&v.file).is_ok_and(|d| d == data)) {
-        return Ok(false);
-    }
-    let dir = version_dir(path);
-    for key in p.used_assets() {
-        if let Some(a) = assets.get(&key) {
-            let f = dir.join("images").join(format!("{key}.{}", a.ext()));
-            if !f.exists() {
-                write_atomic(&f, &a.bytes)?;
+    let dir = legacy_dir(path);
+    let mut list = Vec::new();
+    for e in std::fs::read_dir(&dir).into_iter().flatten().flatten() {
+        let file = e.path();
+        let when = file.file_name().and_then(|n| n.to_str()).and_then(|n| n.strip_suffix(&format!(".{EXT}"))).and_then(|n| n.parse::<u64>().ok());
+        let (Some(when), Ok(data)) = (when, std::fs::read(&file)) else { continue };
+        let Ok(p) = decode_bare(&data) else { continue };
+        for key in p.used_assets() {
+            if assets.get(&key).is_some() {
+                continue;
+            }
+            if let Some(b) = ["png", "jpg"].iter().find_map(|x| std::fs::read(dir.join("images").join(format!("{key}.{x}"))).ok()) {
+                let _ = assets.restore(&key, b);
             }
         }
+        list.push(Frozen::raw(when, data, p.used_assets()));
     }
-    let mut ms = now.duration_since(SystemTime::UNIX_EPOCH).unwrap_or_default().as_millis();
-    while dir.join(format!("{ms}.{EXT}")).exists() {
-        ms += 1;
-    }
-    write_atomic(&dir.join(format!("{ms}.{EXT}")), &data)?;
-    prune_versions(path, max);
-    Ok(true)
+    let taken = list.iter().map(|f| f.when).collect();
+    assets.1.merge(list, max);
+    taken
 }
 
-/// Retire les versions en trop : celles dont les voisines sont les plus proches dans le temps. La plus
-/// ancienne et les plus récentes restent.
-fn prune_versions(path: &Path, max: usize) {
-    let mut list = versions(path);
-    if list.len() <= max {
-        return;
-    }
-    while list.len() > max {
-        let recent = (max / 2).min(8);
-        let i = (recent.max(1)..list.len() - 1)
-            .min_by_key(|i| list[i - 1].when.duration_since(list[i + 1].when).unwrap_or_default())
-            .unwrap_or(list.len() - 1);
-        let _ = std::fs::remove_file(list.remove(i).file);
-    }
-    // Images qu'aucune version n'utilise plus.
-    let used: std::collections::HashSet<String> = list.iter().filter_map(|v| load(&v.file).ok()).flat_map(|x| x.0.used_assets()).collect();
-    for e in std::fs::read_dir(version_dir(path).join("images")).into_iter().flatten().flatten() {
-        let f = e.path();
-        if f.file_stem().is_none_or(|s| !used.contains(s.to_string_lossy().as_ref())) {
-            let _ = std::fs::remove_file(f);
-        }
-    }
-}
-
-pub fn load_version(file: &Path) -> Result<(Project, Assets), String> {
-    let (p, mut assets) = load(file)?;
-    let dir = file.with_file_name("images");
-    for key in p.used_assets() {
-        for ext in ["png", "jpg"] {
-            if let Ok(b) = std::fs::read(dir.join(format!("{key}.{ext}"))) {
-                assets.restore(&key, b)?;
-            }
-        }
-    }
-    Ok((p, assets))
-}
-
-/// Oublie toutes les versions du projet enregistré dans `path`.
-pub fn clear_versions(path: &Path) {
-    let _ = std::fs::remove_dir_all(version_dir(path));
+/// Oublie l'historique de la 0.3, une fois repris dans le fichier du projet.
+pub fn clear_legacy(path: &Path) {
+    let _ = std::fs::remove_dir_all(legacy_dir(path));
 }

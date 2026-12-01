@@ -26,6 +26,8 @@ const ICONS: &[(&str, &str)] = &[
     ("dc-rect", include_str!("../../../assets/icons/dc-rect.svg")),
     ("dc-selection", include_str!("../../../assets/icons/dc-selection.svg")),
     ("dc-swap", include_str!("../../../assets/icons/dc-swap.svg")),
+    ("sc-calendar", include_str!("../../../assets/icons/sc-calendar.svg")),
+    ("sc-check", include_str!("../../../assets/icons/sc-check.svg")),
     ("eye", include_str!("../../../assets/icons/eye.svg")),
     ("eye-off", include_str!("../../../assets/icons/eye-off.svg")),
     ("file-plus", include_str!("../../../assets/icons/file-plus.svg")),

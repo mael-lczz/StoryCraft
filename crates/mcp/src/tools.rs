@@ -9,7 +9,7 @@ use storycraft_core::scene::Scene;
 use storycraft_core::*;
 use storycraft_core::export::{self, ImageKind};
 use storycraft_core::search::{self, Query};
-use storycraft_core::{i18n, import, page, paint, presets, raster, store, tf, timeline, tn};
+use storycraft_core::{check, date, i18n, import, list, page, revision, speech, paint, presets, raster, store, tf, timeline, tn};
 
 #[derive(Clone, Debug)]
 pub enum Content {
@@ -69,6 +69,7 @@ pub fn definitions() -> Value {
         "number": s(tr("Numéro affiché. Absent ou vide : numérotation automatique.")),
         "duration": s(tr("Durée : « 3 », « 2,5 s », « 1:20 », « 1 min 5 s ».")),
         "sequence": s(tr("Nom de la séquence du plan, créée au besoin. Vide : aucune. Absent : celle du plan précédent pour un nouveau plan, inchangée sinon.")),
+        "place": s(tr("Lieu de tournage. Vide : aucun.")),
         "status": {"type": "string", "enum": ["todo", "approved", "done"], "description": tr("Avancement : à faire, validé ou tourné.")},
         "values": {"type": "object", "description": tr("Champs du plan, par identifiant ou libellé (action, texte, voix, musique, sfx, transition, valeur, hauteur, mouvement, focale, raccord, ou ceux de get_project). Une valeur vide efface le champ."), "additionalProperties": {"type": "string"}},
     });
@@ -82,6 +83,8 @@ pub fn definitions() -> Value {
         "credits": s(tr("Couverture du PDF de présentation : client, équipe, date, une ligne par information.")),
         "ratio": s(tr("Ratio de l'image : « 16:9 », « 9:16 », « 4:3 », « 1:1 », « 4:5 », « 2.39:1 » ou autre « largeur:hauteur ».")),
         "per_page": {"type": "integer", "enum": PER_PAGE, "description": tr("Cases par page.")},
+        "target_duration": s(tr("Durée visée du projet : « 30 s », « 1:20 ». Vide : aucune.")),
+        "voice_rate": int(tr("Débit de la voix, en mots par minute, de 40 à 600 (150 par défaut).")),
         "language": {"type": "string", "enum": Lang::all().map(Lang::code).collect::<Vec<_>>(), "description": tr("Langue du projet : pages et champs d'origine. Les textes de l'utilisateur ne sont pas traduits.")},
     });
     let style = json!({
@@ -148,6 +151,7 @@ pub fn definitions() -> Value {
         "visible": b(tr("Affiché sur la page.")),
         "place": {"type": "string", "enum": ["below", "technical"], "description": tr("Sous l'image, ou bloc technique à côté.")},
         "lines": int(tr("Lignes réservées, de 1 à 8.")),
+        "spoken": b(tr("Texte lu à voix haute : compte dans le temps de voix (Voix off et Dialogue au départ).")),
         "options": {"type": "array", "items": {"type": "string"}, "description": tr("Suggestions ; [] pour du texte libre.")},
         "position": int(tr("Rang du champ, à partir de 0.")),
         "remove": b(tr("Supprime le champ et ses valeurs dans tous les plans.")),
@@ -163,10 +167,23 @@ pub fn definitions() -> Value {
             "category": {"type": "string", "enum": presets::CATEGORIES.iter().map(|c| tr(c)).chain([user_category()]).collect::<Vec<_>>()},
         }), &[]),
         tool("render", tr("Voir le rendu"), Read, tr("Image PNG d'un plan (shot_id) ou d'une page (page, à partir de 1)."), json!({"shot_id": shot_id, "page": int(tr("Numéro de page, à partir de 1.")), "width": int(tr("Largeur en pixels (1000 par défaut, 2000 au plus)."))}), &[]),
+        tool("check_project", tr("Vérifier le projet"), Read, tr("Cases vides, durées manquantes ou illisibles, textes coupés, voix trop longues et durées visées dépassées. Donne aussi le temps de voix estimé de chaque plan."), json!({}), &[]),
+        tool("get_changes", tr("Voir les changements"), Read, tr("Révisions envoyées, et plans nouveaux, modifiés, déplacés ou supprimés depuis l'une d'elles (la dernière par défaut)."), json!({"revision": s(tr("Nom de la révision : « V1 »."))}), &[]),
+        tool("set_schedule", tr("Régler le plan de tournage"), Edit, tr("Remplace le plan de tournage : des jours et leurs plans, dans l'ordre de tournage. L'ordre de l'histoire ne change pas. Les plans non cités ne sont pas planifiés. Une liste vide retire tous les jours."), json!({
+            "days": list(json!({"name": s(tr("Nom du jour ; vide : « Jour 1 », « Jour 2 »…")), "date": s(tr("Date, texte libre.")), "shot_ids": {"type": "array", "items": {"type": "integer"}}}), &["shot_ids"], tr("Jours, dans l'ordre.")),
+        }), &["days"]),
         tool("new_project", tr("Nouveau projet"), Edit, tr("Crée un projet et l'affiche. Refusé si le projet ouvert a des modifications jamais enregistrées."), merge(setup.clone(), &json!({"shots": list(shot.clone(), &[], tr("Plans du projet, dans l'ordre."))})), &[]),
         tool("open_project", tr("Ouvrir un projet"), Edit, tr("Ouvre un fichier .storycraft. Refusé si le projet ouvert a des modifications jamais enregistrées."), json!({"path": file("storycraft")}), &["path"]),
         tool("save_project", tr("Enregistrer"), Edit, tr("Enregistre le projet, dans son fichier si path est absent."), json!({"path": file("storycraft"), "overwrite": overwrite}), &[]),
         tool("export_pdf", tr("Exporter en PDF"), Edit, tr("Exporte les pages en PDF vectoriel."), json!({"path": file("pdf"), "pages": s(tr("Pages à exporter : « 1-3, 5 » ; toutes si absent.")), "presentation": b(tr("PDF de présentation : couverture, logo et champs techniques masqués.")), "overwrite": overwrite}), &["path"]),
+        tool("export_shot_list", tr("Exporter la liste imprimable"), Edit, tr("Exporte la liste de plans en PDF : un tableau avec vignettes et cases à cocher."), json!({
+            "path": file("pdf"),
+            "order": {"type": "string", "enum": ["story", "shooting"], "description": tr("Ordre de l'histoire ou du tournage (par défaut s'il y a un plan de tournage).")},
+            "fields": {"type": "array", "items": {"type": "string"}, "description": tr("Champs des colonnes, par identifiant ou libellé ; quelques-uns si absent.")},
+            "thumbnails": b(tr("Vignettes (oui par défaut).")),
+            "status": b(tr("Colonne de statut (non par défaut).")),
+            "overwrite": overwrite,
+        }), &["path"]),
         tool("export_timeline", tr("Exporter une timeline"), Edit, tr("Écrit une timeline pour DaVinci Resolve (.fcpxml conseillé, ou .edl) et une image PNG par plan dans un dossier voisin. Les séquences deviennent des marqueurs."), json!({
             "path": s(tr("Chemin absolu (ou ~/…) du fichier .fcpxml ou .edl.")),
             "fps": n(tr("Cadence : 23.976, 24, 25 (par défaut), 29.97, 30, 50, 59.94 ou 60.")),
@@ -192,7 +209,7 @@ pub fn definitions() -> Value {
         }), &["folder"]),
         tool("export_csv", tr("Exporter la liste de plans"), Edit, tr("Enregistre la liste de plans (séquences, durées, tous les champs) en CSV pour un tableur."), json!({"path": file("csv"), "separator": {"type": "string", "enum": [",", ";", "\t"], "description": tr("Selon la langue du projet si absent.")}, "overwrite": overwrite}), &["path"]),
         tool("set_sequences", tr("Régler les séquences"), Edit, tr("Remplace le découpage en séquences : chacune réunit des plans qui se suivent. Les plans non cités n'ont pas de séquence. Une liste vide retire toutes les séquences."), json!({
-            "sequences": list(json!({"name": s(tr("Nom de la séquence.")), "shot_ids": {"type": "array", "items": {"type": "integer"}}}), &["shot_ids"], tr("Séquences, dans l'ordre.")),
+            "sequences": list(json!({"name": s(tr("Nom de la séquence.")), "target_duration": s(tr("Durée visée de la séquence.")), "shot_ids": {"type": "array", "items": {"type": "integer"}}}), &["shot_ids"], tr("Séquences, dans l'ordre.")),
             "numbering": b(tr("Numérote les plans par séquence : 1A, 1B… (oui par défaut).")),
         }), &["sequences"]),
         tool("set_layout", tr("Régler la mise en page"), Edit, tr("Change le titre, la langue, le modèle, l'orientation, le ratio ou le nombre de cases par page. Un modèle remplace aussi la liste des champs."), setup, &[]),
@@ -249,6 +266,7 @@ struct ShotArgs {
     #[serde(deserialize_with = "loose")]
     duration: Option<String>,
     sequence: Option<String>,
+    place: Option<String>,
     status: Option<Status>,
     values: Map<String, Value>,
 }
@@ -265,6 +283,9 @@ struct SetupArgs {
     orientation: Option<Orientation>,
     ratio: Option<String>,
     per_page: Option<u8>,
+    #[serde(deserialize_with = "loose")]
+    target_duration: Option<String>,
+    voice_rate: Option<u32>,
     language: Option<String>,
     shots: Vec<ShotArgs>,
 }
@@ -291,6 +312,7 @@ struct FieldArgs {
     visible: Option<bool>,
     place: Option<Place>,
     lines: Option<u8>,
+    spoken: Option<bool>,
     options: Option<Vec<String>>,
     position: Option<usize>,
     remove: bool,
@@ -455,6 +477,9 @@ fn fill_shot(p: &mut Project, i: usize, a: &ShotArgs) -> Res<()> {
     if let Some(s) = a.status {
         p.shots[i].status = s;
     }
+    if let Some(l) = &a.place {
+        p.shots[i].place = l.trim().into();
+    }
     for (k, v) in &a.values {
         let id = find_field(&p.setup, k)?;
         let v = text_of(v).ok_or_else(|| tf!("Texte attendu pour le champ « {k} ».", k = k))?;
@@ -516,7 +541,24 @@ fn apply_setup(p: &mut Project, a: &SetupArgs) -> Res<()> {
     if let Some(t) = &a.title {
         p.title = t.trim().into();
     }
+    if let Some(t) = &a.target_duration {
+        p.target = target(t)?;
+    }
+    if let Some(r) = a.voice_rate {
+        if !(40..=600).contains(&r) {
+            return Err(tr("voice_rate doit être entre 40 et 600.").into());
+        }
+        p.voice_rate = r;
+    }
     Ok(())
+}
+
+/// Durée visée, vide ou lisible.
+fn target(t: &str) -> Res<String> {
+    if !t.trim().is_empty() && parse_duration(t).is_none() {
+        return Err(tf!("Durée illisible : « {d} ».", d = t));
+    }
+    Ok(t.trim().into())
 }
 
 // --- Descriptions --------------------------------------------------------------------------------
@@ -530,6 +572,9 @@ fn shot_json(p: &Project, i: usize) -> Value {
     let mut v = json!({"shot_id": s.id, "number": p.shot_number(i), "position": i, "duration": s.duree, "status": s.status, "values": s.values, "items": s.items.len()});
     if let Some(r) = p.sequence_rank(i) {
         v["sequence"] = p.sequences[r].name.clone().into();
+    }
+    if !s.place.trim().is_empty() {
+        v["place"] = s.place.clone().into();
     }
     v
 }
@@ -600,9 +645,18 @@ fn overflows(p: &Project, assets: &Assets) -> Vec<Value> {
 fn sequences_json(p: &Project) -> Value {
     let one = |s: &Sequence| {
         let ids: Vec<u64> = p.shots.iter().filter(|x| x.seq == Some(s.id)).map(|x| x.id).collect();
-        json!({"name": s.name, "duration": format_duration(p.sequence_seconds(s.id), p.lang), "shot_ids": ids})
+        let mut v = json!({"name": s.name, "duration": format_duration(p.sequence_seconds(s.id), p.lang), "shot_ids": ids});
+        if !s.target.is_empty() {
+            v["target_duration"] = s.target.clone().into();
+        }
+        v
     };
     p.sequences.iter().map(one).collect()
+}
+
+fn schedule_json(p: &Project) -> Value {
+    let one = |k: usize| json!({"name": p.day_title(k, p.lang), "date": p.days[k].date, "duration": format_duration(p.day_seconds(k), p.lang), "shot_ids": p.days[k].shots});
+    json!({"days": (0..p.days.len()).map(one).collect::<Vec<_>>(), "unplanned_shot_ids": if p.days.is_empty() { Vec::new() } else { p.unplanned() }})
 }
 
 fn project_json(h: &dyn Host) -> Value {
@@ -613,7 +667,7 @@ fn project_json(h: &dyn Host) -> Value {
         .setup
         .fields
         .iter()
-        .map(|f| json!({"id": f.id, "label": f.label, "visible": f.visible, "place": f.place, "lines": f.lines, "options": f.options}))
+        .map(|f| json!({"id": f.id, "label": f.label, "visible": f.visible, "place": f.place, "lines": f.lines, "spoken": f.is_spoken(), "options": f.options}))
         .collect();
     json!({
         "open": true,
@@ -630,6 +684,10 @@ fn project_json(h: &dyn Host) -> Value {
         "pages": p.page_count(),
         "language": p.lang,
         "total_duration": format_duration(p.total_seconds(), p.lang),
+        "target_duration": p.target,
+        "voice_rate": p.voice_rate,
+        "schedule": schedule_json(p),
+        "revisions": assets.1.revisions.iter().map(|r| r.name.as_str()).collect::<Vec<_>>(),
         "sequences": sequences_json(p),
         "frame_width": FRAME_W,
         "frame_height": round(p.frame_h()),
@@ -930,6 +988,117 @@ pub fn call(h: &mut dyn Host, name: &str, args: &Value) -> Res<Reply> {
             v["frame_height"] = round(p.frame_h()).into();
             one(v)
         }
+        "check_project" => {
+            parse::<Nothing>(args)?;
+            let (p, assets) = h.doc().ok_or(no_project())?;
+            let issues: Vec<Value> = check::issues(p, assets, |_| false).into_iter().map(|i| json!({"check": i.check.id(), "shot_id": i.shot, "text": i.text})).collect();
+            let round = |v: f64| (v * 10.0).round() / 10.0;
+            let voices: Vec<Value> = speech::voices(p)
+                .iter()
+                .map(|v| json!({"shot_id": p.shots[v.shot].id, "seconds": round(v.seconds), "available": v.room.map(round), "over": v.over().map(round)}))
+                .collect();
+            one(json!({"issues": issues, "voices": voices, "total_duration": format_duration(p.total_seconds(), p.lang), "target_duration": p.target}))
+        }
+        "get_changes" => {
+            #[derive(Deserialize)]
+            #[serde(deny_unknown_fields)]
+            struct A {
+                revision: Option<String>,
+            }
+            let a: A = parse(args)?;
+            let (p, assets) = h.doc().ok_or(no_project())?;
+            let all = &assets.1.revisions;
+            let names: Vec<Value> = all.iter().map(|r| json!({"name": r.name, "date": date::long(r.state.when, i18n::ui()), "note": r.note})).collect();
+            let r = match &a.revision {
+                Some(n) => Some(all.iter().rev().find(|r| fold(&r.name) == fold(n)).ok_or_else(|| tf!("Révision inconnue : « {nom} ».", nom = n))?),
+                None => all.last(),
+            };
+            let Some(r) = r else {
+                return one(json!({"revisions": names, "hint": tr("Aucune révision : elles se créent dans l'app, à l'export PDF.")}));
+            };
+            let old = r.state.project()?;
+            let d = revision::diff(&old, p);
+            let shots: Vec<Value> = d
+                .shots
+                .iter()
+                .map(|c| {
+                    let i = p.shot_index(c.shot).unwrap_or_default();
+                    let kind = match c.kind {
+                        revision::Kind::New => "new",
+                        revision::Kind::Changed => "changed",
+                        revision::Kind::Moved => "moved",
+                    };
+                    json!({"shot_id": c.shot, "number": p.shot_number(i), "change": kind, "what": c.parts.iter().map(|x| x.label(p, &old, i18n::ui())).collect::<Vec<_>>()})
+                })
+                .collect();
+            let removed: Vec<Value> = d.removed.iter().filter_map(|id| old.shot_index(*id)).map(|i| json!({"number": old.shot_number(i), "values": old.shots[i].values})).collect();
+            one(json!({"revisions": names, "since": r.name, "shots": shots, "removed": removed, "title_changed": d.title, "ratio_changed": d.ratio}))
+        }
+        "set_schedule" => {
+            #[derive(Deserialize)]
+            #[serde(deny_unknown_fields)]
+            struct DayArgs {
+                #[serde(default)]
+                name: String,
+                #[serde(default)]
+                date: String,
+                shot_ids: Vec<u64>,
+            }
+            #[derive(Deserialize)]
+            #[serde(deny_unknown_fields)]
+            struct A {
+                days: Vec<DayArgs>,
+            }
+            let a: A = parse(args)?;
+            edit(h, tr("plan de tournage modifié"), |p, _| {
+                let mut seen = std::collections::HashSet::new();
+                for id in a.days.iter().flat_map(|d| &d.shot_ids) {
+                    find_shot(p, *id)?;
+                    if !seen.insert(*id) {
+                        return Err(tf!("Le plan {id} est prévu deux fois.", id = id));
+                    }
+                }
+                p.days.clear();
+                for d in &a.days {
+                    let id = p.add_day(&d.name);
+                    if let Some(x) = p.day_mut(id) {
+                        x.date = d.date.trim().into();
+                    }
+                    p.schedule(&d.shot_ids, Some(id), None);
+                }
+                Ok(schedule_json(p))
+            })
+        }
+        "export_shot_list" => {
+            #[derive(Deserialize)]
+            #[serde(deny_unknown_fields)]
+            struct A {
+                path: String,
+                order: Option<String>,
+                fields: Option<Vec<String>>,
+                thumbnails: Option<bool>,
+                status: Option<bool>,
+                #[serde(default)]
+                overwrite: bool,
+            }
+            let a: A = parse(args)?;
+            let path = expand(&a.path, "pdf")?;
+            let (p, assets) = h.doc().ok_or(no_project())?;
+            let mut o = list::Options::new(p);
+            o.shooting = match a.order.as_deref() {
+                None => o.shooting,
+                Some("story") => false,
+                Some("shooting") => !p.days.is_empty(),
+                Some(_) => return Err(tr("order doit valoir « story » ou « shooting ».").into()),
+            };
+            if let Some(f) = &a.fields {
+                o.fields = f.iter().map(|k| find_field(&p.setup, k)).collect::<Res<_>>()?;
+            }
+            (o.thumbs, o.status) = (a.thumbnails.unwrap_or(true), a.status.unwrap_or(false));
+            may_write(&path, a.overwrite)?;
+            store::write_atomic(&path, &list::export(p, assets, &o)?)?;
+            one(json!({"exported": path, "shots": p.shots.len(), "fields_without_room": list::dropped(p, &o)}))
+        }
         "list_templates" => {
             parse::<Nothing>(args)?;
             let list: Vec<Value> = templates()
@@ -965,7 +1134,15 @@ pub fn call(h: &mut dyn Host, name: &str, args: &Value) -> Res<Reply> {
             if user || a.category.is_none() {
                 let q = fold(&a.query);
                 let hits = store::user_presets().into_iter().filter(|u| q.split(' ').all(|w| fold(&u.1.name).contains(w)));
-                list.extend(hits.map(|u| row(&u.1.name, user_category(), &u.1.nodes)));
+                let root = store::presets_dir();
+                list.extend(hits.map(|u| {
+                    let mut v = row(&u.1.name, user_category(), &u.1.nodes);
+                    let folder = storycraft_core::library::folder_of(&root, &u.0);
+                    if !folder.is_empty() {
+                        v["folder"] = folder.into();
+                    }
+                    v
+                }));
             }
             one(json!({"presets": list}))
         }
@@ -1229,6 +1406,7 @@ pub fn call(h: &mut dyn Host, name: &str, args: &Value) -> Res<Reply> {
             struct Seq {
                 #[serde(default)]
                 name: String,
+                target_duration: Option<String>,
                 shot_ids: Vec<u64>,
             }
             #[derive(Deserialize)]
@@ -1240,7 +1418,7 @@ pub fn call(h: &mut dyn Host, name: &str, args: &Value) -> Res<Reply> {
             let a: A = parse(args)?;
             edit(h, tr("séquences modifiées"), |p, _| {
                 p.shots.iter_mut().for_each(|s| s.seq = None);
-                p.sequences.clear();
+                let mut old = std::mem::take(&mut p.sequences);
                 for q in &a.sequences {
                     let at: Vec<usize> = q.shot_ids.iter().map(|id| find_shot(p, *id)).collect::<Res<_>>()?;
                     let (Some(lo), Some(hi)) = (at.iter().min(), at.iter().max()) else {
@@ -1252,7 +1430,20 @@ pub fn call(h: &mut dyn Host, name: &str, args: &Value) -> Res<Reply> {
                     if hi - lo + 1 != at.len() {
                         return Err(tr("Les plans d'une séquence doivent se suivre : déplace-les d'abord (move_shot).").into());
                     }
-                    p.make_sequence(&q.shot_ids, &q.name);
+                    let Some(id) = p.make_sequence(&q.shot_ids, &q.name) else { continue };
+                    // Une séquence de même nom garde son identité et sa durée visée.
+                    let was = old.iter().position(|o| fold(&o.name) == fold(&q.name)).map(|k| old.remove(k));
+                    if let Some(s) = p.sequence_mut(id) {
+                        if let Some(o) = &was {
+                            (s.id, s.target) = (o.id, o.target.clone());
+                        }
+                        if let Some(t) = &q.target_duration {
+                            s.target = target(t)?;
+                        }
+                    }
+                    if let Some(o) = was {
+                        p.shots.iter_mut().filter(|s| s.seq == Some(id)).for_each(|s| s.seq = Some(o.id));
+                    }
                 }
                 p.seq_numbers = a.numbering.unwrap_or(true);
                 let numbers: Vec<Value> = (0..p.shots.len()).map(|i| json!({"shot_id": p.shots[i].id, "number": p.shot_number(i)})).collect();
@@ -1479,6 +1670,8 @@ fn spot_json(s: &search::Spot, text: &str) -> Value {
         Number(id) => json!({"shot_id": id, "field": "number"}),
         Duration(id) => json!({"shot_id": id, "field": "duration"}),
         Field(id, f) => json!({"shot_id": id, "field": f}),
+        Place(id) => json!({"shot_id": id, "field": "place"}),
+        Day(id) => json!({"day_id": id, "field": "day"}),
         Drawn(id, node) => json!({"shot_id": id, "item": node}),
     };
     v["text"] = text.into();
@@ -1499,7 +1692,7 @@ fn set_field(p: &mut Project, f: &FieldArgs) -> Res<()> {
         None => {
             let label = f.label.clone().filter(|l| !l.trim().is_empty()).ok_or(tr("« label » manque pour un nouveau champ."))?;
             let id = p.setup.new_field_id();
-            p.setup.fields.push(FieldDef { id: id.clone(), label, place: Place::Below, kind: FieldKind::Text, options: Vec::new(), visible: true, lines: 1 });
+            p.setup.fields.push(FieldDef { id: id.clone(), label, place: Place::Below, kind: FieldKind::Text, options: Vec::new(), visible: true, lines: 1, spoken: None });
             id
         }
     };
@@ -1518,6 +1711,7 @@ fn set_field(p: &mut Project, f: &FieldArgs) -> Res<()> {
     d.visible = f.visible.unwrap_or(d.visible);
     d.place = f.place.unwrap_or(d.place);
     d.lines = f.lines.unwrap_or(d.lines).clamp(1, 8);
+    d.spoken = f.spoken.or(d.spoken);
     if let Some(o) = &f.options {
         d.kind = if o.is_empty() { FieldKind::Text } else { FieldKind::List };
         d.options = o.clone();

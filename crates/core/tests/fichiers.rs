@@ -37,7 +37,7 @@ fn rich() -> (Project, Assets) {
     let (kp, kj) = (assets.import(&png()).unwrap(), assets.import(&jpeg()).unwrap());
     let mut setup = Setup { orientation: Orientation::Landscape, per_page: 6, ratio: Ratio { w: 1.85, h: 1.0 }, ..Default::default() };
     let id = setup.new_field_id();
-    setup.fields.insert(2, FieldDef { id: id.clone(), label: "Décor & œil → 🎬".into(), place: Place::Below, kind: FieldKind::List, options: vec!["Intérieur".into(), "Extérieur".into()], visible: true, lines: 4 });
+    setup.fields.insert(2, FieldDef { id: id.clone(), label: "Décor & œil → 🎬".into(), place: Place::Below, kind: FieldKind::List, options: vec!["Intérieur".into(), "Extérieur".into()], visible: true, lines: 4, spoken: None });
     setup.fields[5].visible = false;
     let mut p = Project::new(setup);
     p.title = "Été — « Ça commence » 🎥 e\u{301}".into();
@@ -125,7 +125,7 @@ fn fichiers_invalides_refuses_sans_panique() {
     let e = decode(&zip_with(&[("project.json", v.to_string().as_bytes())])).err().unwrap();
     assert!(e.contains("plus récente"), "{e}");
     // Une version future dont la structure a changé est reconnue aussi.
-    let e = decode(&zip_with(&[("project.json", br#"{"format": 4, "autre": true}"#)])).err().unwrap();
+    let e = decode(&zip_with(&[("project.json", br#"{"format": 5, "autre": true}"#)])).err().unwrap();
     assert!(e.contains("plus récente"), "{e}");
     // Image illisible dans l'archive.
     let json = serde_json::to_vec(&p).unwrap();
@@ -475,35 +475,127 @@ fn format_3() {
     assert_eq!(decode(&encode(&p, &a).unwrap()).unwrap().0.shots[0].items[0].opacity, 1.0);
 }
 
+/// Ce que le format 4 ajoute s'enregistre et se relit.
 #[test]
-fn historique_de_versions() {
+fn format_4() {
+    let (mut p, a) = rich();
+    let ids: Vec<u64> = p.shots.iter().map(|s| s.id).collect();
+    p.make_sequence(&ids[..1], "A");
+    p.sequences[0].target = "10 s".into();
+    p.target = "1:30".into();
+    p.voice_rate = 180;
+    p.setup.fields[0].spoken = Some(true);
+    p.shots[0].place = "Studio".into();
+    let d = p.add_day("Mardi");
+    p.schedule(&ids, Some(d), None);
+    let (q, _) = decode(&encode(&p, &a).unwrap()).unwrap();
+    assert_eq!(q, p);
+    assert_eq!((q.target_seconds(), q.sequence_target(q.sequences[0].id)), (Some(90.0), Some(10.0)));
+    // Un planning abîmé se répare.
+    p.days.push(Day { id: 9999, name: "B".into(), date: String::new(), shots: vec![ids[0], 123_456] });
+    let (mut q, _) = decode(&encode(&p, &a).unwrap()).unwrap();
+    assert!(q.days[1].shots.is_empty());
+    assert!(q.id() > 9999);
+    p.voice_rate = 0;
+    assert_eq!(decode(&encode(&p, &a).unwrap()).unwrap().0.voice_rate, VOICE_RATE);
+}
+
+/// Un vrai fichier, écrit par la V0.3.
+#[test]
+fn projet_de_la_version_3() {
+    let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/temoins");
+    let (p, a) = load(&dir.join("v0.3.storycraft")).unwrap();
+    assert_eq!((p.format, p.title.as_str(), p.setup.page), (FORMAT_VERSION, "Témoin V0.3", PageFormat::Letter));
+    assert_eq!((p.shots[0].status, p.shots[2].status), (Status::Approved, Status::Done));
+    assert_eq!((p.palette.len(), p.cover.subtitle.as_str(), p.sequences.len()), (2, "Teaser", 1));
+    assert_eq!(p.shots[2].items.last().unwrap().opacity, 0.4);
+    assert!(p.used_assets().iter().all(|k| a.get(k).is_some()) && p.used_assets().len() == 2);
+    assert!(a.1.is_empty() && p.days.is_empty() && p.target.is_empty());
+    let read: Vec<&str> = p.setup.fields.iter().filter(|f| f.is_spoken()).map(|f| f.id.as_str()).collect();
+    assert_eq!(read, ["voix"]);
+    assert_eq!(decode(&encode(&p, &a).unwrap()).unwrap().0, p);
+    assert!(page::export_pdf(&p, &a).unwrap().starts_with(b"%PDF"));
+}
+
+/// L'historique et les révisions sont dans le fichier du projet.
+#[test]
+fn passe_dans_le_fichier() {
+    let (mut p, mut a) = rich();
+    let none = std::time::Duration::ZERO;
+    let first = p.clone();
+    assert!(a.1.keep(&p, none, 5));
+    assert!(!a.1.keep(&p, none, 5), "rien n'a changé");
+    p.title = "Autre".into();
+    assert!(!a.1.keep(&p, past::GAP_SAVE, 5), "trop tôt");
+    assert!(a.1.keep(&p, none, 5));
+    a.1.send(&p, "V1", "Pour le client").unwrap();
+    // Le projet n'utilise plus d'image ; son passé, si.
+    p.shots.iter_mut().for_each(|s| s.items.clear());
+    p.cover.logo = None;
+    let data = encode(&p, &a).unwrap();
+    let (q, b) = decode(&data).unwrap();
+    assert_eq!((&q, &b.1), (&p, &a.1));
+    let (old, images) = b.1.versions[1].load(&b).unwrap();
+    assert_eq!(old, first);
+    assert!(!first.used_assets().is_empty() && first.used_assets().iter().all(|k| images.get(k).is_some()), "images comprises");
+    let r = &b.1.revisions[0];
+    assert_eq!((r.name.as_str(), r.note.as_str(), r.state.project().unwrap().title.as_str()), ("V1", "Pour le client", "Autre"));
+    // Sans passé, le fichier ne garde que ce que le projet utilise.
+    let clean = Assets(b.0.clone(), Default::default());
+    let (_, c) = decode(&encode(&q, &clean).unwrap()).unwrap();
+    assert!(c.1.is_empty() && c.0.is_empty());
+    // Les versions se raréfient ; la plus ancienne reste.
+    for i in 0..8 {
+        p.title = format!("T{i}");
+        a.1.keep(&p, none, 5);
+    }
+    assert_eq!(a.1.versions.len(), 5);
+    assert_eq!(a.1.versions[0].project().unwrap().title, "T7");
+    assert_eq!(a.1.versions[4].project().unwrap(), first);
+    assert!(!a.1.keep(&q, none, 0));
+    // Un passé abîmé n'empêche pas d'ouvrir le projet.
+    for bad in [&b"{"[..], b"{\"versions\":[{\"file\":\"../../x\",\"when\":1}],\"revisions\":[{\"file\":\"project.json\",\"id\":3}]}"] {
+        let json = serde_json::to_vec(&q).unwrap();
+        let (r, x) = decode(&zip_with(&[("project.json", &json), ("past.json", bad)])).unwrap();
+        assert_eq!(r, q);
+        assert!(x.1.versions.is_empty());
+        assert!(x.1.revisions.iter().all(|r| r.state.project().is_err()));
+    }
+}
+
+/// L'historique que la 0.3 gardait à côté est repris une fois.
+#[test]
+fn historique_de_la_version_3() {
     let _home = HOME.lock().unwrap_or_else(|e| e.into_inner());
     let home = tmp("versions");
     unsafe { std::env::set_var("STORYCRAFT_HOME", &home) };
     let path = home.join("film.storycraft");
-    let (mut p, a) = rich();
-    let none = std::time::Duration::ZERO;
-    assert!(keep_version(&path, &p, &a, none, 5).unwrap());
-    assert!(!keep_version(&path, &p, &a, none, 5).unwrap(), "rien n'a changé");
-    p.title = "Autre".into();
-    assert!(!keep_version(&path, &p, &a, VERSION_GAP_SAVE, 5).unwrap(), "trop tôt");
-    assert!(keep_version(&path, &p, &a, none, 5).unwrap());
-    let v = versions(&path);
-    assert_eq!(v.len(), 2);
-    let (q, b) = load_version(&v[0].file).unwrap();
-    assert_eq!(q, p);
-    assert!(p.used_assets().iter().all(|k| b.get(k).is_some()), "images comprises");
-    // Les images qui ne servent plus partent avec la dernière version qui les utilise.
-    p.shots.iter_mut().for_each(|s| s.items.clear());
-    for i in 0..8 {
-        p.title = format!("T{i}");
-        keep_version(&path, &p, &a, none, 5).unwrap();
+    let (p, a) = rich();
+    save(&path, &p, &a).unwrap();
+    // Le dossier de la 0.3 : FNV-1a du chemin.
+    let real = std::fs::canonicalize(&path).unwrap();
+    let hash = real.to_string_lossy().bytes().fold(0xcbf29ce484222325u64, |h, b| (h ^ b as u64).wrapping_mul(0x100000001b3));
+    let dir = home.join("versions").join(format!("{hash:016x}"));
+    std::fs::create_dir_all(dir.join("images")).unwrap();
+    for (k, x) in &a.0 {
+        std::fs::write(dir.join("images").join(format!("{k}.{}", x.ext())), &x.bytes).unwrap();
     }
-    let v = versions(&path);
-    assert_eq!(v.len(), 5);
-    assert_eq!(load_version(&v[0].file).unwrap().0.title, "T7");
-    assert!(versions(&home.join("autre.storycraft")).is_empty());
-    assert!(!keep_version(&path, &p, &a, none, 0).unwrap());
-    clear_versions(&path);
-    assert!(versions(&path).is_empty());
+    for (ms, t) in [(1_000u64, "Un"), (2_000, "Deux")] {
+        let q = Project { title: t.into(), ..p.clone() };
+        std::fs::write(dir.join(format!("{ms}.storycraft")), encode(&q, &Assets::default()).unwrap()).unwrap();
+    }
+    std::fs::write(dir.join("3000.storycraft"), b"abime").unwrap();
+    let mut b = Assets::default();
+    assert!(adopt_legacy(&path, &mut b, 0).is_empty());
+    let mut taken = adopt_legacy(&path, &mut b, 40);
+    taken.sort();
+    assert_eq!(taken, [1_000, 2_000], "une version abîmée est laissée de côté");
+    assert_eq!(b.1.versions.iter().map(|v| v.when).collect::<Vec<_>>(), [2_000, 1_000]);
+    let (q, images) = b.1.versions[0].load(&b).unwrap();
+    assert_eq!(q.title, "Deux");
+    assert!(q.used_assets().iter().all(|k| images.get(k).is_some()));
+    adopt_legacy(&path, &mut b, 40);
+    assert_eq!(b.1.versions.len(), 2, "sans doublon");
+    clear_legacy(&path);
+    assert!(!dir.exists());
 }

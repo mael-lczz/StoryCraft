@@ -11,6 +11,7 @@ const fn c(r: u8, g: u8, b: u8) -> Color32 {
 }
 
 #[allow(missing_docs)]
+#[derive(Clone, Copy, PartialEq)]
 pub struct Palette {
     pub border: Color32,
     pub control_edge: Color32,
@@ -42,14 +43,64 @@ const LIGHT: Palette = Palette { border: c(0xb4, 0xbb, 0xc6), control_edge: c(0x
 
 thread_local! {
     static IS_LIGHT: Cell<bool> = const { Cell::new(false) };
+    /// Palettes sombre et claire, à la couleur d'accentuation choisie.
+    static PALETTES: Cell<(Palette, Palette)> = const { Cell::new((DARK, LIGHT)) };
+}
+
+/// Luminance relative (WCAG).
+fn luminance(c: Color32) -> f32 {
+    let l = |v: u8| {
+        let v = v as f32 / 255.0;
+        if v <= 0.04045 { v / 12.92 } else { ((v + 0.055) / 1.055).powf(2.4) }
+    };
+    0.2126 * l(c.r()) + 0.7152 * l(c.g()) + 0.0722 * l(c.b())
+}
+
+pub fn contrast(a: Color32, b: Color32) -> f32 {
+    let (a, b) = (luminance(a), luminance(b));
+    (a.max(b) + 0.05) / (a.min(b) + 0.05)
+}
+
+/// `t` de 0 (`a`) à 1 (`b`).
+pub fn mix(a: Color32, b: Color32, t: f32) -> Color32 {
+    let m = |x: u8, y: u8| (x as f32 + (y as f32 - x as f32) * t).round() as u8;
+    c(m(a.r(), b.r()), m(a.g(), b.g()), m(a.b(), b.b()))
+}
+
+/// Palette à la couleur voulue : éclaircie ou assombrie jusqu'à se détacher des panneaux.
+fn accented(base: &Palette, light: bool, accent: Color32) -> Palette {
+    let end = if light { Color32::BLACK } else { Color32::WHITE };
+    let ground = [base.panel, base.background];
+    let dark_ink = c(0x14, 0x14, 0x14);
+    let readable = |a: &Color32| ground.iter().all(|g| contrast(*a, *g) >= 3.2) && contrast(*a, dark_ink).max(contrast(*a, Color32::WHITE)) >= 4.6;
+    let a = (0..=20).map(|k| mix(accent, end, k as f32 / 20.0)).find(readable).unwrap_or(end);
+    let on_accent = if contrast(a, dark_ink) >= contrast(a, Color32::WHITE) { dark_ink } else { Color32::WHITE };
+    Palette { accent: a, on_accent, selected: mix(base.panel, a, if light { 0.22 } else { 0.24 }), ..*base }
 }
 
 pub fn is_light() -> bool {
     IS_LIGHT.get()
 }
 
-fn palette() -> &'static Palette {
-    if is_light() { &LIGHT } else { &DARK }
+fn palette() -> Palette {
+    let (dark, light) = PALETTES.get();
+    if is_light() { light } else { dark }
+}
+
+/// Couleur d'accentuation de l'interface ; `None` : l'orange de StoryCraft.
+pub fn set_accent(ctx: &egui::Context, accent: Option<storycraft_core::Rgba>) {
+    PALETTES.set(match accent.map(|a| c(a.0[0], a.0[1], a.0[2])) {
+        None => (DARK, LIGHT),
+        Some(a) => (accented(&DARK, false, a), accented(&LIGHT, true, a)),
+    });
+    restyle(ctx);
+}
+
+fn restyle(ctx: &egui::Context) {
+    let (dark, light) = PALETTES.get();
+    for (theme, p, visuals) in [(egui::Theme::Dark, dark, egui::Visuals::dark()), (egui::Theme::Light, light, egui::Visuals::light())] {
+        ctx.style_mut_of(theme, |s| style(s, &p, visuals));
+    }
 }
 
 macro_rules! colors {
@@ -101,9 +152,7 @@ pub fn install(ctx: &egui::Context) {
     fonts.families.insert(FontFamily::Proportional, with("inter"));
     fonts.families.insert(FontFamily::Name(SEMIBOLD.into()), with("inter-sb"));
     ctx.set_fonts(fonts);
-    for (theme, p, visuals) in [(egui::Theme::Dark, &DARK, egui::Visuals::dark()), (egui::Theme::Light, &LIGHT, egui::Visuals::light())] {
-        ctx.style_mut_of(theme, |s| style(s, p, visuals));
-    }
+    restyle(ctx);
 }
 
 /// Thème voulu ; « système » suit le réglage de l'ordinateur.
@@ -177,4 +226,23 @@ fn style(s: &mut egui::Style, p: &Palette, visuals: egui::Visuals) {
 
 pub fn to_egui(c: storycraft_core::Rgba) -> Color32 {
     Color32::from_rgba_unmultiplied(c.0[0], c.0[1], c.0[2], c.0[3])
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn accent_toujours_lisible() {
+        for hex in ["#ff8f3f", "#000000", "#ffffff", "#272c36", "#f5f6f8", "#ffff00", "#0000ff", "#00ff88", "#7f7f7f", "#1a1a6e"] {
+            let a = storycraft_core::Rgba::parse(hex).unwrap();
+            let a = c(a.0[0], a.0[1], a.0[2]);
+            for (base, light) in [(&DARK, false), (&LIGHT, true)] {
+                let p = accented(base, light, a);
+                assert!(contrast(p.accent, p.panel) >= 3.0 && contrast(p.accent, p.background) >= 3.0, "{hex} {light}");
+                assert!(contrast(p.on_accent, p.accent) >= 4.5, "{hex} {light} : {}", contrast(p.on_accent, p.accent));
+                assert!(contrast(p.text, p.selected) >= 4.5, "{hex} {light} : {}", contrast(p.text, p.selected));
+            }
+        }
+    }
 }

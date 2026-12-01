@@ -54,6 +54,14 @@ pub struct StoryApp {
     /// Vue grille, et largeur de ses vignettes.
     pub grid: bool,
     pub grid_size: f32,
+    /// Plan de tournage, à la place des pages.
+    pub schedule: bool,
+    /// Nom de jour (`true`) ou date en cours de saisie, et lieu en cours de saisie.
+    pub day_rename: Option<(u64, bool, String)>,
+    pub place_rename: Option<(Vec<u64>, String)>,
+    pub cache: crate::checks::Cache,
+    /// Projet dont l'historique de la 0.3 vient d'être repris : à oublier une fois enregistré.
+    legacy: Option<PathBuf>,
     /// Plan à faire apparaître dans la grille.
     pub grid_reveal: Option<u64>,
     pub find: Option<crate::find::FindBar>,
@@ -85,6 +93,7 @@ pub struct StoryApp {
     pub preset_cat: Option<usize>,
     pub preset_color: usize,
     pub user_presets: Vec<(PathBuf, UserPreset)>,
+    pub presets: crate::presets_ui::Presets,
     pub templates: Vec<Template>,
     pub user_templates: Vec<(PathBuf, Template)>,
     pub field_open: Option<String>,
@@ -122,6 +131,7 @@ impl StoryApp {
         theme::install(ctx);
         let settings = Settings::load();
         i18n::set_ui(settings.ui_lang());
+        theme::set_accent(ctx, settings.accent);
         theme::choose(ctx, settings.theme);
         commands::set_custom(&settings.shortcuts);
         let project = Project::default();
@@ -160,6 +170,11 @@ impl StoryApp {
             picking: None,
             grid: false,
             grid_size: 220.0,
+            schedule: false,
+            day_rename: None,
+            place_rename: None,
+            cache: Default::default(),
+            legacy: None,
             grid_reveal: None,
             find: None,
             recording: None,
@@ -184,6 +199,7 @@ impl StoryApp {
             preset_cat: None,
             preset_color: 0,
             user_presets: Vec::new(),
+            presets: Default::default(),
             templates: Vec::new(),
             user_templates: Vec::new(),
             field_open: None,
@@ -210,7 +226,13 @@ impl StoryApp {
             #[cfg(target_os = "macos")]
             native: native_menu.then(|| crate::mac::NativeMenu::new(ctx)),
         };
-        app.reload_libraries();
+        if native_menu {
+            // La bibliothèque se lit en arrière-plan : des fichiers Illustrator peuvent être longs à convertir.
+            app.presets.root = app.settings.presets_dir.clone().unwrap_or_else(store::default_presets_dir);
+            app.reload_templates();
+        } else {
+            app.reload_libraries();
+        }
         if let Some(p) = args.first() {
             app.open_path(p);
         }
@@ -218,14 +240,14 @@ impl StoryApp {
     }
 
     pub fn reload_libraries(&mut self) {
-        self.user_presets = store::user_presets();
-        for (_, p) in &self.user_presets {
-            p.restore_images(&mut self.assets);
-        }
+        self.reload_presets();
+        self.reload_templates();
+    }
+
+    fn reload_templates(&mut self) {
         self.user_templates = store::templates();
         self.templates = store::builtin_templates();
         self.templates.extend(self.user_templates.iter().map(|t| t.1.clone()));
-        self.thumbs.retain(|k, _| !k.starts_with("user"));
     }
 
     /// Change la langue de l'interface (`None` : celle du système).
@@ -349,6 +371,11 @@ impl StoryApp {
         self.seq_rename = None;
         self.picking = None;
         self.grid = false;
+        self.schedule = false;
+        self.day_rename = None;
+        self.place_rename = None;
+        self.cache = Default::default();
+        self.legacy = None;
         if let Some(f) = &mut self.find {
             f.at = 0;
         }
@@ -379,8 +406,9 @@ impl StoryApp {
 
     pub fn open_path(&mut self, path: &Path) {
         match store::load(path) {
-            Ok((p, a)) => {
+            Ok((p, mut a)) => {
                 let recovered = path.starts_with(store::recovery_dir());
+                let legacy = !recovered && !store::adopt_legacy(path, &mut a, self.settings.versions).is_empty();
                 self.set_project(p, a, (!recovered).then(|| path.to_path_buf()));
                 if recovered {
                     // Le projet récupéré redevient un projet sans nom, à enregistrer.
@@ -392,6 +420,7 @@ impl StoryApp {
                     self.settings.push_recent(path);
                     let _ = self.settings.save();
                     self.keep_version(Duration::ZERO);
+                    self.legacy = legacy.then(|| path.to_path_buf());
                 }
             }
             Err(e) => {
@@ -420,7 +449,9 @@ impl StoryApp {
 
     pub fn try_save(&mut self, p: &Path) -> Result<(), String> {
         self.finish_edits();
+        self.keep_version(past::GAP_SAVE);
         store::save(p, &self.project, &self.assets)?;
+        self.forget_legacy(p);
         self.path = Some(p.to_path_buf());
         self.dirty = false;
         self.history.key.clear();
@@ -428,15 +459,21 @@ impl StoryApp {
         self.settings.push_recent(p);
         self.remember_dir(p);
         self.clear_recovery();
-        self.keep_version(store::VERSION_GAP_SAVE);
         Ok(())
     }
 
-    /// Ajoute une version à l'historique du projet, s'il a un fichier.
-    pub fn keep_version(&self, gap: Duration) -> bool {
-        let Some(p) = &self.path else { return false };
-        // L'historique est un plus : son échec n'empêche jamais d'enregistrer.
-        store::keep_version(p, &self.project, &self.assets, gap, self.settings.versions).unwrap_or(false)
+    /// Ajoute une version à l'historique du projet, écrit avec lui au prochain enregistrement.
+    pub fn keep_version(&mut self, gap: Duration) -> bool {
+        self.assets.1.keep(&self.project, gap, self.settings.versions)
+    }
+
+    /// L'historique de la 0.3 ne s'efface qu'une fois relu dans le fichier enregistré.
+    fn forget_legacy(&mut self, saved: &Path) {
+        if let Some(p) = self.legacy.take_if(|p| p == saved)
+            && store::load(saved).is_ok_and(|x| x.1.1 == self.assets.1)
+        {
+            store::clear_legacy(&p);
+        }
     }
 
     pub fn save_to(&mut self, p: &Path) -> bool {
@@ -517,13 +554,11 @@ impl StoryApp {
                 }
             }
             After::OpenPath(p) => self.open_path(&p),
-            After::OpenVersion(p) => match store::load_version(&p) {
-                Ok((p, a)) => {
-                    self.set_project(p, a, None);
-                    self.touch();
-                }
-                Err(e) => self.error(tr("Ouverture impossible"), e),
-            },
+            After::OpenCopy(p) => {
+                let a = self.assets.subset(&p.used_assets());
+                self.set_project(*p, a, None);
+                self.touch();
+            }
             After::Home => {
                 self.clear_recovery();
                 self.dirty = false;
@@ -566,13 +601,14 @@ impl StoryApp {
         match self.path.clone() {
             Some(p) if self.settings.autosave => {
                 if self.last_saved_rev != self.rev {
+                    self.keep_version(past::GAP_AUTO);
                     match store::save(&p, &self.project, &self.assets) {
                         Ok(()) => {
                             self.last_saved_rev = self.rev;
                             self.dirty = false;
                             self.history.key.clear();
                             self.clear_recovery();
-                            self.keep_version(store::VERSION_GAP_AUTO);
+                            self.forget_legacy(&p);
                         }
                         Err(e) => {
                             self.last_saved_rev = self.rev;
@@ -623,6 +659,8 @@ impl StoryApp {
             guides: self.settings.guides,
             ghost: self.settings.ghost,
             grid: self.grid,
+            schedule: self.schedule,
+            changes: self.settings.show_changes,
             keys: commands::revision(),
         }
     }
@@ -705,7 +743,7 @@ impl StoryApp {
                     if p.anchors.is_empty() {
                         self.pen = None;
                     }
-                } else if self.grid && self.selection.is_empty() {
+                } else if (self.grid || self.schedule) && self.selection.is_empty() {
                     self.run(ctx, Cmd::DeleteShot);
                 } else {
                     self.run(ctx, Cmd::Delete);
@@ -801,14 +839,24 @@ impl StoryApp {
     fn dropped_files(&mut self, ctx: &Context) {
         let (files, pos) = ctx.input(|i| (i.raw.dropped_files.clone(), i.pointer.latest_pos()));
         let mut images = Vec::new();
+        let mut packs = Vec::new();
+        // Lâchés sur l'onglet des presets, les fichiers rejoignent la bibliothèque.
+        if self.open && self.show_panels && self.lower == LowerTab::Presets && pos.is_some_and(|p| self.presets.rect.contains(p)) && !files.is_empty() {
+            let list: Vec<PathBuf> = files.iter().map(|f| f.path().to_path_buf()).collect();
+            return self.import_presets(&list);
+        }
         for f in files {
             let p = f.path().to_path_buf();
             let ext = p.extension().unwrap_or_default().to_string_lossy().to_lowercase();
             match ext.as_str() {
                 store::EXT => self.guard(After::OpenPath(p)),
                 "csv" | "tsv" => self.import_csv_path(&p),
+                library::PACK => packs.push(p),
                 _ => images.push(p),
             }
+        }
+        if !packs.is_empty() {
+            self.import_presets(&packs);
         }
         match images.as_slice() {
             [] => {}
@@ -846,6 +894,7 @@ impl eframe::App for StoryApp {
         self.answer_agents(ctx);
         self.autosave_tick(ctx);
         self.updates_tick(ctx);
+        self.presets_tick(ctx);
     }
 
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
@@ -893,7 +942,9 @@ impl eframe::App for StoryApp {
             if self.show_panels {
                 self.right_dock(ui);
             }
-            if self.grid {
+            if self.schedule {
+                self.schedule_view(ui);
+            } else if self.grid {
                 self.grid_view(ui);
             } else {
                 self.canvas(ui);

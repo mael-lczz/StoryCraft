@@ -108,6 +108,13 @@ pub fn csv(p: &Project, sep: char) -> Vec<u8> {
     let mut head: Vec<String> = [l.tr("Séquence"), l.tr("Nom de la séquence"), l.tr("Plan"), l.tr("Durée"), l.tr("Secondes")].map(String::from).to_vec();
     head.extend(p.setup.fields.iter().map(|f| f.label.clone()));
     head.push(l.tr("Statut").into());
+    let (places, days) = (p.shots.iter().any(|s| !s.place.trim().is_empty()), !p.days.is_empty());
+    if places {
+        head.push(l.tr("Lieu de tournage").into());
+    }
+    if days {
+        head.push(l.tr("Jour de tournage").into());
+    }
     let mut out = String::from("\u{feff}");
     let mut row = |cells: Vec<String>| {
         let line: Vec<String> = cells.iter().map(|c| cell(c)).collect();
@@ -127,6 +134,12 @@ pub fn csv(p: &Project, sep: char) -> Vec<u8> {
         ];
         v.extend(p.setup.fields.iter().map(|f| s.value(&f.id).to_string()));
         v.push(s.status.label(l).into());
+        if places {
+            v.push(s.place.clone());
+        }
+        if days {
+            v.push(p.day_of(s.id).map_or(String::new(), |k| p.day_title(k, l)));
+        }
         row(v);
     }
     out.into_bytes()

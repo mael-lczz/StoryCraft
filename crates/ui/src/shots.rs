@@ -10,6 +10,15 @@ use kurbo::Affine;
 use storycraft_core::page::Slot;
 use storycraft_core::*;
 
+/// Où se trouve une vignette de plan.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Tile {
+    List,
+    Grid,
+    /// Plan de tournage : jour, ou hors planning.
+    Day(Option<u64>),
+}
+
 impl StoryApp {
     // --- Sélection -------------------------------------------------------------------------------
 
@@ -182,7 +191,7 @@ impl StoryApp {
                     } else if i > 0 && self.project.shots[i].seq.is_none() && self.project.shots[i - 1].seq.is_some() {
                         faint(ui, tr("Hors séquence"));
                     }
-                    self.shot_tile(ui, i, w, false);
+                    self.shot_tile(ui, i, w, Tile::List);
                     i += 1;
                 }
             });
@@ -215,8 +224,9 @@ impl StoryApp {
         }
         ui.painter().rect_filled(r, 5.0, if resp.hovered() { theme::hover() } else { theme::sunken() });
         let t = self.project.sequence_seconds(seq.id);
-        let dur = if t > 0.0 { format_duration(t, i18n::ui()) } else { String::new() };
-        let g = ui.painter().layout_no_wrap(dur.clone(), egui::FontId::proportional(11.0), theme::faint());
+        let (dur, over) = crate::checks::duration_text(t, self.project.sequence_target(seq.id));
+        let color = if over { theme::warn() } else { theme::faint() };
+        let g = ui.painter().layout_no_wrap(dur.clone(), egui::FontId::proportional(11.0), color);
         let inner = r.shrink2(vec2(6.0, 0.0));
         let title = match seq.name.trim() {
             "" => self.project.sequence_title(rank, i18n::ui()),
@@ -224,7 +234,7 @@ impl StoryApp {
         };
         let left = egui::Rect::from_min_max(inner.min, pos2(inner.max.x - g.size().x - 6.0, inner.max.y));
         text_in(ui, left, &title, 12.0, theme::accent(), Align2::LEFT_CENTER);
-        text_in(ui, inner, &dur, 11.0, theme::faint(), Align2::RIGHT_CENTER);
+        text_in(ui, inner, &dur, 11.0, color, Align2::RIGHT_CENTER);
         let label = self.project.sequence_title(rank, i18n::ui());
         resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, &label));
         if resp.double_clicked() {
@@ -245,6 +255,10 @@ impl StoryApp {
                 self.seq_rename = Some((seq.id, seq.name.clone()));
                 ui.close();
             }
+            if ui.button(tr("Durée visée…")).clicked() {
+                self.dialogs.push(Dialog::Name { title: tr("Durée visée de la séquence"), text: seq.target.clone(), what: NameWhat::Target(seq.id), focus: true });
+                ui.close();
+            }
             if ui.button(tr("Sélectionner ses plans")).clicked() {
                 self.focus_shot(members[0]);
                 self.shot_sel = members.clone();
@@ -258,8 +272,9 @@ impl StoryApp {
         resp.on_hover_text(tr("Double-clic pour renommer, glisser pour déplacer la séquence"));
     }
 
-    /// Vignette d'un plan, dans la liste ou dans la grille.
-    pub fn shot_tile(&mut self, ui: &mut Ui, i: usize, w: f32, grid: bool) {
+    /// Vignette d'un plan, dans la liste, la grille ou le plan de tournage.
+    pub fn shot_tile(&mut self, ui: &mut Ui, i: usize, w: f32, tile: Tile) {
+        let grid = tile != Tile::List;
         let Some(shot) = self.project.shots.get(i).cloned() else { return };
         let ratio = self.project.setup.ratio.value() as f32;
         let (tw, th) = {
@@ -284,9 +299,18 @@ impl StoryApp {
             ui.painter().rect_filled(f, 2.0, Color32::WHITE);
             let m = Affine::scale(tw as f64 / storycraft_core::FRAME_W);
             let key = if grid { format!("grid-{}", shot.id) } else { format!("shot-{}", shot.id) };
+            let change = self.change_of(shot.id);
+            let voice = self.voice_of(shot.id).and_then(|v| v.over());
             let tex = self.thumb(ui.ctx(), key, &shot.items, m, tw as f64, th as f64);
             ui.painter().image(tex, f, egui::Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)), Color32::WHITE);
             ui.painter().rect_stroke(f, 2.0, Stroke::new(1.0, if active || picked { theme::accent() } else { theme::border() }), egui::StrokeKind::Outside);
+            if let Some(k) = change {
+                let t = k.label(i18n::ui());
+                let g = ui.painter().layout_no_wrap(t.into(), theme::semibold(9.5), Color32::WHITE);
+                let tag = egui::Rect::from_min_size(f.min + vec2(3.0, 3.0), g.size() + vec2(8.0, 3.0));
+                ui.painter().rect_filled(tag, 3.0, theme::to_egui(k.color()));
+                ui.painter().galley(tag.min + vec2(4.0, 1.5), g, Color32::WHITE);
+            }
             let mut lr = egui::Rect::from_min_max(pos2(r.min.x + 6.0, f.max.y + 2.0), pos2(r.max.x - 6.0, f.max.y + 22.0));
             if grid {
                 let text = self.project.setup.fields.iter().map(|d| shot.value(&d.id).trim()).find(|v| !v.is_empty()).unwrap_or_default().replace('\n', " ");
@@ -298,8 +322,14 @@ impl StoryApp {
                 lr.min.x += 14.0;
             }
             text_in(ui, lr, &tf!("Plan {n}", n = number), 12.0, theme::text(), Align2::LEFT_CENTER);
-            text_in(ui, lr, &display_duration(&shot.duree), 11.5, theme::faint(), Align2::RIGHT_CENTER);
+            let dur = display_duration(&shot.duree);
+            if voice.is_some() {
+                let g = ui.painter().layout_no_wrap(dur.clone(), egui::FontId::proportional(11.5), theme::warn());
+                self.icons.paint(ui.painter(), "sc-warn", pos2(lr.max.x - g.size().x - 10.0, lr.center().y), 12.0, theme::warn());
+            }
+            text_in(ui, lr, &dur, 11.5, if voice.is_some() { theme::warn() } else { theme::faint() }, Align2::RIGHT_CENTER);
         }
+        let voice_tip = self.voice_tip(shot.id).filter(|x| x.1);
         let label = tf!("Vignette plan {n}", n = number);
         resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, &label));
         if resp.clicked() {
@@ -311,7 +341,8 @@ impl StoryApp {
         }
         if resp.double_clicked() && grid {
             self.activate(Some(shot.id));
-            self.toggle_grid();
+            (self.grid, self.schedule) = (false, false);
+            self.reveal_shot(shot.id);
         }
         if resp.drag_started() {
             let ids = if picked { self.selected_shots() } else { vec![shot.id] };
@@ -332,13 +363,38 @@ impl StoryApp {
                 ui.painter().hline(r.x_range(), if after { r.max.y + 2.0 } else { r.min.y - 2.0 }, st);
             }
             if resp.dnd_release_payload::<Payload>().is_some() {
-                self.drop_shots(ids, i + after as usize, Some(shot.seq));
+                match tile {
+                    Tile::Day(day) => self.drop_in_day(ids, day, Some((shot.id, after))),
+                    _ => self.drop_shots(ids, i + after as usize, Some(shot.seq)),
+                }
             }
         }
         if resp.secondary_clicked() && !picked {
             self.activate(Some(shot.id));
         }
+        if let Tile::Day(_) = tile {
+            // La pastille de statut se change d'un clic.
+            let c = pos2(r.min.x + 11.0, r.max.y - 31.0);
+            let s = ui.interact(egui::Rect::from_center_size(c, vec2(18.0, 18.0)), ui.scope_id().with(("status", shot.id)), Sense::click());
+            if s.hovered() {
+                ui.painter().circle_stroke(c, 6.5, Stroke::new(1.5, theme::accent()));
+            }
+            let l = tf!("Statut du plan {n}", n = number);
+            s.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, &l));
+            let next = match shot.status {
+                Status::Todo => Status::Approved,
+                Status::Approved => Status::Done,
+                Status::Done => Status::Todo,
+            };
+            if s.clicked() {
+                self.mutate("", |p| p.shots[i].status = next);
+            }
+            s.on_hover_text(tf!("{statut}. Clic : {suivant}.", statut = shot.status.label(i18n::ui()), suivant = next.label(i18n::ui())));
+        }
         resp.context_menu(|ui| self.shot_menu(ui, i));
+        if let Some((t, _)) = voice_tip {
+            resp.on_hover_text(t);
+        }
     }
 
     fn shot_menu(&mut self, ui: &mut Ui, i: usize) {
@@ -366,6 +422,13 @@ impl StoryApp {
         ui.menu_button(tr("Statut"), |ui| {
             if let Some(s) = self.status_choices(ui) {
                 self.set_status(s);
+                ui.close();
+            }
+        });
+        ui.menu_button(tr("Jour de tournage"), |ui| {
+            if let Some(d) = self.day_choices(ui, None) {
+                let ids = self.selected_shots();
+                self.schedule_on(&ids, d);
                 ui.close();
             }
         });
@@ -435,6 +498,9 @@ impl StoryApp {
                 ui.label(RichText::new(tr("durée non reconnue")).color(theme::warn()).size(11.5));
             }
         });
+        if let Some((t, over)) = self.voice_tip(shot.id) {
+            ui.label(RichText::new(t).color(if over { theme::warn() } else { theme::faint() }).size(12.0));
+        }
         self.sequence_field(ui, &ids);
         self.status_field(ui);
         divider(ui);
@@ -447,6 +513,8 @@ impl StoryApp {
                 self.set_slot(&Slot::Field(shot.id, f.id.clone()), v);
             }
         }
+        divider(ui);
+        self.shooting_fields(ui, &ids);
     }
 
     fn sequence_field(&mut self, ui: &mut Ui, ids: &[u64]) {
@@ -512,6 +580,8 @@ impl StoryApp {
                 self.mutate(&format!("type:many-{}", f.id), |p| p.shots.iter_mut().filter(|s| ids.contains(&s.id)).for_each(|s| s.set_value(&f.id, v.clone())));
             }
         }
+        divider(ui);
+        self.shooting_fields(ui, ids);
     }
 
     /// Valeur commune à des plans, vide si elle diffère (second résultat : `true`).

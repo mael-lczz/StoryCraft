@@ -48,6 +48,8 @@ fn harness() -> H {
     (st.autosave_delay, st.recovery, st.versions) = (d.autosave_delay, d.recovery, d.versions);
     crate::commands::set_custom(&Default::default());
     let ctx = h.ctx.clone();
+    h.state_mut().settings.accent = None;
+    crate::theme::set_accent(&ctx, None);
     crate::theme::choose(&ctx, d.theme);
     h.run_steps(3);
     h
@@ -672,7 +674,9 @@ fn champs_personnalises() {
     drag(&mut h, pos2(a.min.x - 12.0, a.center().y), pos2(b.min.x - 4.0, b.max.y - 2.0));
     let ids: Vec<&str> = h.state().project.setup.fields.iter().map(|f| f.id.as_str()).collect();
     assert_eq!(&ids[..2], ["texte", "action"]);
-    // Ajouter puis renommer.
+    // Ajouter puis renommer, options refermées.
+    let open = h.get_by_label("Options de Texte").rect().center();
+    click(&mut h, open);
     let add = h.get_all_by_label("+ Ajouter un champ").next().unwrap().rect().center();
     click(&mut h, add);
     let f = h.state().project.setup.fields.last().unwrap().clone();
@@ -963,7 +967,7 @@ fn agent_pilote_l_app() {
     assert_eq!(h.state().project.shots[0].duree, "3");
 
     // Un champ ouvert que l'agent change se referme, un champ d'un autre plan reste ouvert.
-    h.state_mut().field_edit = Some(FieldEdit { slot: page_slot(id), text: "Léa entre".into(), focus: true, popup: false });
+    h.state_mut().field_edit = Some(FieldEdit { slot: page_slot(id), text: "Léa entre".into(), focus: true, at: None, popup: false });
     agent(&mut h, "update_shots", json!({"shots": [{"shot_id": id, "duration": "6"}]})).unwrap();
     assert!(h.state().field_edit.is_some());
     agent(&mut h, "update_shots", json!({"shots": [{"shot_id": id, "values": {"action": "Léa sort"}}]})).unwrap();
@@ -1307,7 +1311,7 @@ fn exports() {
     }
     key(&mut h, Key::Escape);
     let d = home().join("images");
-    let args = ExportArgs { format: Format::Image(export::ImageKind::Png), pages: String::new(), selected: false, width: 320, present: None, rate: timeline::Rate::DEFAULT, fallback: 3.0, sep: ';' };
+    let args = ExportArgs { format: Format::Image(export::ImageKind::Png), pages: String::new(), selected: false, width: 320, present: None, rate: timeline::Rate::DEFAULT, fallback: 3.0, sep: ';', list: None, send: None };
     assert!(h.state_mut().export_images_to(&d, &args));
     let mut names: Vec<String> = std::fs::read_dir(&d).unwrap().flatten().map(|e| e.file_name().to_string_lossy().into_owned()).collect();
     names.sort();
@@ -1763,7 +1767,7 @@ fn export_resolve_et_presentation() {
     assert!(h.state_mut().export_pdf_to(&pdf, "", Some(Default::default())));
     assert!(std::fs::read(&pdf).unwrap().starts_with(b"%PDF"));
     let x = home().join("La nuit.fcpxml");
-    let a = ExportArgs { format: Format::Timeline(timeline::Kind::Fcpxml), pages: String::new(), selected: false, width: 320, present: None, rate: timeline::Rate::DEFAULT, fallback: 3.0, sep: ';' };
+    let a = ExportArgs { format: Format::Timeline(timeline::Kind::Fcpxml), pages: String::new(), selected: false, width: 320, present: None, rate: timeline::Rate::DEFAULT, fallback: 3.0, sep: ';', list: None, send: None };
     assert!(h.state_mut().export_timeline_to(&x, &a));
     assert_eq!(std::fs::read_dir(timeline::image_dir(&x)).unwrap().count(), 4);
     assert!(std::fs::read_to_string(&x).unwrap().contains("Séquence 1 : Cuisine"));
@@ -1883,15 +1887,15 @@ fn vue_grille() {
 #[test]
 fn historique_et_mises_a_jour() {
     let mut h = filled();
-    run(&mut h, Cmd::Versions);
-    assert!(matches!(h.state().dialogs.last(), Some(Dialog::Message { .. })), "pas encore enregistré");
-    key(&mut h, Key::Escape);
     let f = home().join("versions.storycraft");
     assert!(h.state_mut().save_to(&f));
     let n = h.state().project.shots.len();
     h.state_mut().mutate("", |p| p.shots.truncate(2));
     run(&mut h, Cmd::SaveVersion);
-    assert_eq!(store::versions(&f).len(), 2);
+    assert_eq!(h.state().assets.1.versions.len(), 2);
+    assert!(h.state().dirty, "la version s'enregistre avec le projet");
+    assert!(h.state_mut().save_to(&f));
+    assert_eq!(store::load(&f).unwrap().1.1, h.state().assets.1, "l'historique est dans le fichier");
     run(&mut h, Cmd::Versions);
     if let Some(Dialog::Versions(d)) = h.state_mut().dialogs.last_mut() {
         d.at = 1;
@@ -2032,4 +2036,616 @@ fn installer_une_mise_a_jour() {
     shot(&mut h, "112-mise-a-jour-prete");
     click_label(&mut h, "Redémarrer");
     assert_eq!(*RELAUNCHED.lock().unwrap(), 1);
+}
+
+// --- V0.4 ----------------------------------------------------------------------------------------
+
+/// Sélection du champ ouvert sur la page.
+fn caret(h: &H, slot: &page::Slot) -> Option<(usize, usize)> {
+    let id = egui::Id::unique(("field-edit", format!("{slot:?}")));
+    let r = egui::TextEdit::load_state(&h.ctx, id)?.cursor.char_range()?;
+    Some((r.secondary.index.0.min(r.primary.index.0), r.secondary.index.0.max(r.primary.index.0)))
+}
+
+#[test]
+fn curseur_dans_un_champ() {
+    let mut h = project();
+    let id = h.state().project.shots[0].id;
+    let slot = page::Slot::Field(id, "action".into());
+    h.state_mut().mutate("", |p| p.shots[0].set_value("action", "Elle entre dans la cuisine et pose son sac".into()));
+    h.run_steps(4);
+    let z = h.state().test_zone(&slot).unwrap();
+    let a = z.left_top() + vec2(70.0, 8.0);
+    // Le premier clic place le curseur où il tombe.
+    click(&mut h, a);
+    let (s, e) = caret(&h, &slot).unwrap();
+    assert!(s == e && s > 5 && s < 20, "{s} {e}");
+    type_text(&mut h, "X");
+    let v = h.state().project.shots[0].value("action").to_string();
+    assert_eq!(v.chars().nth(s), Some('X'), "{v}");
+    assert_eq!(v.chars().count(), 43);
+    // Les suivants aussi, plus loin, sans refermer le champ.
+    click(&mut h, a + vec2(60.0, 0.0));
+    let (s2, e2) = caret(&h, &slot).unwrap();
+    assert!(s2 == e2 && s2 > s + 5, "{s2}");
+    // Glisser sélectionne une partie.
+    drag(&mut h, a, a + vec2(50.0, 0.0));
+    let (s, e) = caret(&h, &slot).unwrap();
+    assert!(e - s > 4 && e - s < 25, "{s} {e}");
+    key(&mut h, Key::Backspace);
+    assert_eq!(h.state().project.shots[0].value("action").chars().count(), 43 - (e - s));
+    // Un double-clic prend un mot.
+    h.state_mut().set_slot(&slot, "Elle entre dans la cuisine".into());
+    key(&mut h, Key::Escape);
+    h.run_steps(30);
+    double_click(&mut h, z.left_top() + vec2(12.0, 8.0));
+    assert_eq!(caret(&h, &slot), Some((0, 4)));
+    // Glisser dès l'ouverture sélectionne aussi une partie.
+    key(&mut h, Key::Escape);
+    h.run_steps(30);
+    drag(&mut h, z.left_top() + vec2(8.0, 8.0), z.left_top() + vec2(58.0, 8.0));
+    let (s, e) = caret(&h, &slot).unwrap();
+    assert!(e - s > 4 && e < 26, "{s} {e}");
+    // Tab sélectionne tout le champ suivant.
+    h.state_mut().mutate("", |p| p.shots[0].set_value("texte", "Bonjour".into()));
+    key(&mut h, Key::Tab);
+    assert_eq!(caret(&h, &page::Slot::Field(id, "texte".into())), Some((0, 7)));
+    // Cliquer ailleurs referme.
+    let out = at(&h, 0, 0.5, 0.5);
+    click(&mut h, out);
+    assert!(h.state().field_edit.is_none());
+}
+
+#[test]
+fn curseur_dans_un_texte_dessine() {
+    let mut h = project();
+    let p = at(&h, 0, 0.2, 0.3);
+    h.state_mut().set_tool(Tool::Text);
+    click(&mut h, p);
+    type_text(&mut h, "Bonjour tout le monde");
+    key(&mut h, Key::Escape);
+    h.state_mut().set_tool(Tool::Select);
+    let b = items(&h, 0)[0].bounds().unwrap();
+    let app = h.state();
+    let s = |x: f64| app.test_screen(app.project.shots[0].id, kurbo::Point::new(b.x0 + b.width() * x, b.center().y));
+    let (mid, far) = (s(0.45), s(0.95));
+    h.state_mut().selection.clear();
+    double_click(&mut h, mid);
+    assert!(h.state().text_edit.is_some());
+    let node = items(&h, 0)[0].id;
+    let caret = |h: &H| egui::TextEdit::load_state(&h.ctx, egui::Id::unique(("text-edit", node))).and_then(|s| s.cursor.char_range()).map(|r| r.primary.index.0).unwrap();
+    let i = caret(&h);
+    assert!(i > 4 && i < 17, "{i}");
+    // Un clic plus loin déplace le curseur sans refermer le texte.
+    click(&mut h, far);
+    assert!(h.state().text_edit.is_some());
+    assert!(caret(&h) > i + 3, "{} {i}", caret(&h));
+    key(&mut h, Key::Escape);
+    assert!(h.state().text_edit.is_none());
+}
+
+#[test]
+fn message_a_sa_taille() {
+    let mut h = project();
+    let size = |h: &mut H, t: &str| {
+        h.state_mut().toast(t);
+        h.run_steps(4);
+        h.ctx.memory(|m| m.area_rect(egui::Id::unique(("toast", t)))).unwrap()
+    };
+    let short = size(&mut h, "Projet enregistré.");
+    let long = size(&mut h, "Copier, couper et coller gardent leurs raccourcis, quel que soit le réglage.");
+    shot(&mut h, "120-message");
+    let again = size(&mut h, "Projet enregistré.");
+    let history = size(&mut h, "Cette version est déjà dans l'historique.");
+    assert_eq!(short.size(), again.size(), "la taille ne dépend pas du message précédent");
+    assert!((long.height() - short.height()).abs() < 1.0 && (history.height() - short.height()).abs() < 1.0, "une seule ligne");
+    assert!(long.width() > short.width() * 2.0);
+    let huge = size(&mut h, &"mot ".repeat(120));
+    assert!(huge.width() < 800.0 && huge.height() > short.height() * 1.5, "{huge:?}");
+    assert!((huge.center().x - 720.0).abs() < 2.0);
+}
+
+#[test]
+fn couleur_d_accentuation() {
+    let mut h = project();
+    let before = crate::theme::accent();
+    h.state_mut().settings_dialog(crate::settings::Page::General);
+    h.run_steps(3);
+    shot(&mut h, "121-accent-defaut");
+    let field = egui::Id::unique("accent-hex").with("edit");
+    h.ctx.memory_mut(|m| m.request_focus(field));
+    h.run_steps(2);
+    key_mod(&mut h, Key::A, Modifiers::COMMAND);
+    type_text(&mut h, "#2563eb");
+    assert_eq!(h.state().settings.accent, Rgba::parse("#2563eb"));
+    assert_ne!(crate::theme::accent(), before);
+    shot(&mut h, "122-accent-bleu");
+    h.state_mut().settings.theme = store::Theme::Light;
+    let ctx = h.ctx.clone();
+    crate::theme::choose(&ctx, store::Theme::Light);
+    h.run_steps(3);
+    shot(&mut h, "123-accent-bleu-clair");
+    click_label(&mut h, "Rétablir l'orange");
+    assert_eq!(h.state().settings.accent, None);
+    crate::theme::choose(&ctx, store::Theme::Dark);
+    h.run_steps(2);
+    assert_eq!(crate::theme::accent(), before);
+}
+
+fn key_mod(h: &mut H, k: Key, m: Modifiers) {
+    h.key_press_modifiers(m, k);
+    h.run_steps(2);
+}
+
+#[test]
+fn durees_visees_et_voix() {
+    let mut h = filled();
+    let ids: Vec<u64> = h.state().project.shots.iter().map(|s| s.id).collect();
+    // À la création du projet.
+    run(&mut h, Cmd::New);
+    h.ctx.memory_mut(|m| m.request_focus(egui::Id::unique("new-target")));
+    h.run_steps(2);
+    type_text(&mut h, "30 s");
+    shot(&mut h, "124-nouveau-duree");
+    match h.state().dialogs.last() {
+        Some(Dialog::NewProject(d)) => assert_eq!(d.project().target_seconds(), Some(30.0)),
+        _ => panic!(),
+    }
+    key(&mut h, Key::Escape);
+    // Durées : 2 + 3 + 4 + 5 s.
+    h.state_mut().mutate("", |p| {
+        p.target = "12 s".into();
+        p.sequences[0].target = "10".into();
+        p.shots[0].set_value("voix", "mot ".repeat(20));
+    });
+    h.state_mut().tab = Tab::Page;
+    h.run_steps(3);
+    shot(&mut h, "125-duree-visee");
+    assert_eq!(h.query_all_by_label_contains("14 s / 12 s, +2 s").count(), 2);
+    assert_eq!(crate::checks::duration_text(34.0, Some(30.0)), ("34 s / 30 s, +4 s".into(), true));
+    assert_eq!(crate::checks::duration_text(0.0, None), (String::new(), false));
+    // La voix déborde sur le plan 2, muet, puis la séquence s'arrête : 8 s pour 5.
+    let (t, over) = h.state_mut().voice_tip(ids[0]).unwrap();
+    assert!(over && t.contains("8 s") && t.contains("3 s"), "{t}");
+    h.state_mut().mutate("", |p| p.voice_rate = 300);
+    assert!(!h.state_mut().voice_tip(ids[0]).unwrap().1);
+    h.state_mut().mutate("", |p| p.voice_rate = 150);
+    h.state_mut().tab = Tab::Shot;
+    h.state_mut().activate(Some(ids[0]));
+    h.run_steps(3);
+    shot(&mut h, "126-voix");
+    // Durée visée d'une séquence, par son menu.
+    let seq = h.state().project.sequences[0].id;
+    h.state_mut().dialogs.push(Dialog::Name { title: "Durée visée de la séquence", text: "n'importe quoi".into(), what: NameWhat::Target(seq), focus: true });
+    h.run_steps(2);
+    key(&mut h, Key::Enter);
+    assert!(!h.state().dialogs.is_empty(), "durée illisible refusée");
+    if let Some(Dialog::Name { text, .. }) = h.state_mut().dialogs.last_mut() {
+        *text = "1:20".into();
+    }
+    key(&mut h, Key::Enter);
+    assert_eq!(h.state().project.sequence_target(seq), Some(80.0));
+    // Champ lu ou non.
+    h.state_mut().tab = Tab::Fields;
+    h.state_mut().field_open = Some("texte".into());
+    h.run_steps(3);
+    shot(&mut h, "127-champ-lu");
+    click_label(&mut h, "Texte lu à voix haute");
+    assert!(h.state().project.setup.fields.iter().find(|f| f.id == "texte").unwrap().is_spoken());
+}
+
+#[test]
+fn verifier_avant_export() {
+    let mut h = filled();
+    let ids: Vec<u64> = h.state().project.shots.iter().map(|s| s.id).collect();
+    h.state_mut().mutate("", |p| {
+        p.shots[1].duree = String::new();
+        p.shots[2].duree = "longtemps".into();
+        p.shots[3].items.clear();
+        p.shots[3].set_value("action", "trop long ".repeat(200));
+        p.target = "3".into();
+    });
+    run(&mut h, Cmd::Export);
+    shot(&mut h, "128-export-rappel");
+    click_label(&mut h, "Voir");
+    assert!(matches!(h.state().dialogs.last(), Some(Dialog::Check)));
+    h.run_steps(2);
+    shot(&mut h, "129-verifier");
+    let n = h.state_mut().issues().len();
+    assert_eq!(n, 5);
+    // Un contrôle se désactive.
+    click_label(&mut h, "Textes coupés (1)");
+    assert_eq!(h.state_mut().issues().len(), 4);
+    click_label(&mut h, "Textes coupés");
+    // Un clic mène au plan et ouvre le champ.
+    click_label(&mut h, "Plan 1 : « longtemps »");
+    h.run_steps(2);
+    assert!(h.state().dialogs.is_empty());
+    assert_eq!(h.state().active, Some(ids[2]));
+    assert_eq!(h.state().field_edit.as_ref().map(|f| f.slot.clone()), Some(page::Slot::Duration(ids[2])));
+    key(&mut h, Key::Escape);
+    h.state_mut().settings.checks_off.clear();
+}
+
+#[test]
+fn plan_de_tournage() {
+    let mut h = filled();
+    let ids: Vec<u64> = h.state().project.shots.iter().map(|s| s.id).collect();
+    let numbers = |h: &H| (0..4).map(|i| h.state().project.shot_number(i)).collect::<Vec<_>>();
+    let before = numbers(&h);
+    run(&mut h, Cmd::ToggleSchedule);
+    assert!(h.state().schedule);
+    shot(&mut h, "130-tournage-vide");
+    click_label(&mut h, "+ Nouveau jour");
+    click_label(&mut h, "+ Nouveau jour");
+    h.state_mut().mutate("", |p| {
+        p.shots[0].place = "Studio".into();
+        p.shots[2].place = "Parc".into();
+        p.shots[3].place = "Studio".into();
+    });
+    h.run_steps(3);
+    // Glisser une vignette sur un jour.
+    let tile = |h: &H, n: &str| h.get_all_by_label(&format!("Vignette plan {n}")).last().unwrap().rect().center();
+    let day = |h: &H, d: &str| h.get_by_label(&format!("Nom de {d}")).rect().center() + vec2(480.0, 0.0);
+    for n in ["1A", "2", "1"] {
+        let (a, b) = (tile(&h, n), day(&h, "Jour 1"));
+        drag(&mut h, a, b);
+        h.run_steps(3);
+    }
+    let d = h.state().project.days[0].shots.clone();
+    assert_eq!(d, [ids[0], ids[3], ids[2]], "{d:?}");
+    assert_eq!((numbers(&h), h.state().project.shots.iter().map(|s| s.id).collect::<Vec<_>>()), (before, ids.clone()), "l'histoire ne change pas");
+    h.run_steps(3);
+    shot(&mut h, "131-tournage");
+    // Un plan sans lieu, déposé sur une vignette, prend son lieu.
+    let (a, b) = (tile(&h, "1B"), tile(&h, "1"));
+    drag(&mut h, a, b - vec2(40.0, 0.0));
+    h.run_steps(3);
+    assert_eq!((h.state().project.shot(ids[1]).unwrap().place.as_str(), h.state().project.days[0].shots.len()), ("Parc", 4));
+    // Déposé sur un nom de lieu, il y va.
+    let (a, b) = (tile(&h, "1B"), h.get_by_label("Lieu Studio").rect().center());
+    drag(&mut h, a, b);
+    h.run_steps(3);
+    assert_eq!(h.state().project.shot(ids[1]).unwrap().place, "Studio");
+    // Statut d'un clic.
+    let was = h.state().project.shot(ids[0]).unwrap().status;
+    click_label(&mut h, "Statut du plan 1A");
+    assert_ne!(h.state().project.shot(ids[0]).unwrap().status, was);
+    // Nom et date du jour.
+    click_label(&mut h, "Nom de Jour 1");
+    type_text(&mut h, "Mardi");
+    key(&mut h, Key::Enter);
+    assert_eq!(h.state().project.days[0].name, "Mardi");
+    click_label(&mut h, "Date de Mardi");
+    type_text(&mut h, "12 mars");
+    key(&mut h, Key::Enter);
+    assert_eq!(h.state().project.days[0].date, "12 mars");
+    h.run_steps(3);
+    shot(&mut h, "132-tournage-jour");
+    click_label(&mut h, "Descendre ce jour : Mardi");
+    assert_eq!(h.state().project.days[1].name, "Mardi");
+    run(&mut h, Cmd::Undo);
+    // Liste imprimable.
+    click_label(&mut h, "Imprimer la liste…");
+    h.run_steps(2);
+    shot(&mut h, "133-export-liste");
+    let o = match h.state().dialogs.last() {
+        Some(Dialog::Export(a)) => a.list.clone().unwrap(),
+        _ => panic!(),
+    };
+    assert!(o.shooting && o.place);
+    key(&mut h, Key::Escape);
+    let f = home().join("liste.pdf");
+    assert!(h.state_mut().export_list_to(&f, &o));
+    assert!(std::fs::read(&f).unwrap().starts_with(b"%PDF"));
+    // Supprimer un jour garde ses plans.
+    click_label(&mut h, "Supprimer ce jour (ses plans restent) : Mardi");
+    assert_eq!((h.state().project.days.len(), h.state().project.shots.len(), h.state().project.unplanned().len()), (1, 4, 4));
+    // Onglet « Plan » : lieu et jour.
+    let t = tile(&h, "2");
+    click(&mut h, t);
+    h.state_mut().tab = Tab::Shot;
+    h.run_steps(3);
+    shot(&mut h, "134-tournage-plan");
+    // Double-clic : retour à la page.
+    let t = tile(&h, "2");
+    double_click(&mut h, t);
+    assert!(!h.state().schedule);
+}
+
+#[test]
+fn revisions_client() {
+    let mut h = filled();
+    let ids: Vec<u64> = h.state().project.shots.iter().map(|s| s.id).collect();
+    let f = home().join("revisions.storycraft");
+    run(&mut h, Cmd::Export);
+    click_label(&mut h, "Pages de travail");
+    click_label(&mut h, "Envoyer comme V1");
+    h.run_steps(2);
+    shot(&mut h, "135-envoyer");
+    let s = match h.state().dialogs.last() {
+        Some(Dialog::Export(a)) => a.send.clone().unwrap(),
+        _ => panic!(),
+    };
+    assert_eq!(s.name, "V1");
+    key(&mut h, Key::Escape);
+    let pdf = home().join("envoi.pdf");
+    // Un export ordinaire ne crée rien.
+    assert!(h.state_mut().export_pdf_to(&pdf, "", None) && h.state().assets.1.revisions.is_empty());
+    assert!(h.state_mut().send_pdf_to(&pdf, "", None, &s));
+    assert_eq!(h.state().assets.1.revisions.len(), 1);
+    assert!(h.state_mut().save_to(&f));
+    assert_eq!(h.state_mut().change_of(ids[0]), None);
+    // Les retours.
+    h.state_mut().mutate("", |p| {
+        p.shots[0].set_value("action", "Elle sort, finalement.".into());
+        p.shots[1].items.clear();
+        p.shots.remove(3);
+        p.add_shot(3);
+    });
+    let new = h.state().project.shots[3].id;
+    use storycraft_core::revision::Kind;
+    let kinds: Vec<Option<Kind>> = [ids[0], ids[1], ids[2], new].into_iter().map(|i| h.state_mut().change_of(i)).collect();
+    assert_eq!(kinds, [Some(Kind::Changed), Some(Kind::Changed), None, Some(Kind::New)]);
+    h.run_steps(3);
+    shot(&mut h, "136-marques");
+    run(&mut h, Cmd::ToggleChanges);
+    assert_eq!(h.state_mut().change_of(ids[0]), None);
+    run(&mut h, Cmd::ToggleChanges);
+    // Comparer, puis reprendre un plan.
+    run(&mut h, Cmd::Revisions);
+    h.run_steps(3);
+    shot(&mut h, "137-comparer");
+    click_label(&mut h, "Plan 1B · Modifié");
+    h.run_steps(2);
+    shot(&mut h, "138-comparer-dessin");
+    click_label(&mut h, "Reprendre l'ancienne version de ce plan");
+    assert!(!h.state().project.shots[1].items.is_empty());
+    assert_eq!(h.state_mut().change_of(ids[1]), None);
+    // Le plan supprimé se remet à sa place.
+    h.run_steps(2);
+    click_label(&mut h, "Plan 2 · supprimé");
+    h.run_steps(2);
+    click_label(&mut h, "Remettre ce plan");
+    let order: Vec<u64> = h.state().project.shots.iter().map(|s| s.id).collect();
+    assert_eq!(order, [ids[0], ids[1], ids[2], ids[3], new]);
+    click_label(&mut h, "Fermer");
+    run(&mut h, Cmd::Undo);
+    run(&mut h, Cmd::Undo);
+    assert!(h.state().project.shots[1].items.is_empty() && h.state().project.shot(ids[3]).is_none());
+    // Deuxième envoi, avec ses pages en plus.
+    run(&mut h, Cmd::Export);
+    click_label(&mut h, "Envoyer comme V2");
+    h.run_steps(2);
+    shot(&mut h, "139-envoyer-v2");
+    let s = match h.state().dialogs.last() {
+        Some(Dialog::Export(a)) => a.send.clone().unwrap(),
+        _ => panic!(),
+    };
+    key(&mut h, Key::Escape);
+    let (x, tail) = h.state_mut().send_extras(&s, past::now());
+    assert_eq!((x.marks.len(), tail.len()), (3, 1));
+    assert!(h.state_mut().send_pdf_to(&pdf, "", Some(Default::default()), &s));
+    assert_eq!(h.state_mut().change_of(ids[0]), None, "on suit depuis le dernier envoi");
+    assert!(h.state_mut().save_to(&f));
+    // Elles voyagent dans le fichier, sauf dans une copie à envoyer.
+    let (_, a) = store::load(&f).unwrap();
+    assert_eq!(a.1.revisions.iter().map(|r| r.name.as_str()).collect::<Vec<_>>(), ["V1", "V2"]);
+    let g = home().join("copie.storycraft");
+    assert!(h.state_mut().save_clean_to(&g));
+    let (p, a) = store::load(&g).unwrap();
+    assert!(a.1.is_empty() && p == h.state().project);
+    assert!(!h.state_mut().save_clean_to(&f), "pas sur le projet ouvert");
+    key(&mut h, Key::Escape);
+    assert!(!store::load(&f).unwrap().1.1.is_empty());
+    // Supprimer une révision.
+    run(&mut h, Cmd::Revisions);
+    h.run_steps(2);
+    click_label(&mut h, "Supprimer cette révision…");
+    click_label(&mut h, "Supprimer");
+    assert_eq!(h.state().assets.1.revisions.len(), 1);
+    assert!(h.state().dirty);
+    // Une copie de V1 s'ouvre sans fichier.
+    h.state_mut().dirty = false;
+    h.run_steps(2);
+    click_label(&mut h, "Ouvrir une copie");
+    assert!(h.state().path.is_none() && h.state().project.shots.len() == 4);
+}
+
+#[test]
+fn historique_de_la_03_repris() {
+    let mut h = filled();
+    let f = home().join("ancien.storycraft");
+    assert!(h.state_mut().save_to(&f));
+    let real = std::fs::canonicalize(&f).unwrap();
+    let hash = real.to_string_lossy().bytes().fold(0xcbf29ce484222325u64, |h, b| (h ^ b as u64).wrapping_mul(0x100000001b3));
+    let dir = home().join("versions").join(format!("{hash:016x}"));
+    std::fs::create_dir_all(&dir).unwrap();
+    let old = Project { title: "Ancienne".into(), ..h.state().project.clone() };
+    std::fs::write(dir.join("1000.storycraft"), store::encode(&old, &Assets::default()).unwrap()).unwrap();
+    h.state_mut().open_path(&f);
+    assert!(h.state().assets.1.versions.iter().any(|v| v.when == 1000));
+    assert!(dir.exists(), "rien ne s'efface avant l'enregistrement");
+    assert!(h.state_mut().save_to(&f));
+    assert!(!dir.exists());
+    let (_, a) = store::load(&f).unwrap();
+    assert_eq!(a.1.versions.last().unwrap().project().unwrap().title, "Ancienne");
+    // « Enregistrer sous » emmène l'historique, effacer le retire du fichier.
+    let g = home().join("ailleurs.storycraft");
+    assert!(h.state_mut().save_to(&g));
+    assert!(store::load(&g).unwrap().1.1.versions.len() >= 2);
+    run(&mut h, Cmd::Versions);
+    h.run_steps(2);
+    shot(&mut h, "140-historique");
+    click_label(&mut h, "Effacer l'historique…");
+    click_label(&mut h, "Effacer");
+    h.state_mut().settings.versions = 0;
+    assert!(h.state_mut().save_to(&g));
+    assert!(store::load(&g).unwrap().1.1.versions.is_empty());
+    h.state_mut().settings.versions = 40;
+}
+
+#[test]
+fn presets_personnels() {
+    let mut h = project();
+    let root = home().join("mes-presets");
+    let _ = std::fs::remove_dir_all(&root);
+    h.state_mut().set_presets_dir(Some(root.clone()));
+    let mine = Some(presets::CATEGORIES.len());
+    h.state_mut().preset_cat = mine;
+    h.run_steps(3);
+    shot(&mut h, "141-presets-vide");
+    // Nouveau dossier.
+    click_label(&mut h, "Nouveau dossier");
+    type_text(&mut h, "Décors");
+    key(&mut h, Key::Enter);
+    assert!(root.join("Décors").is_dir());
+    assert_eq!(h.state().presets.folder.as_deref(), Some("Décors"));
+    // Import dans le dossier affiché.
+    let src = home().join("a-importer");
+    std::fs::create_dir_all(&src).unwrap();
+    std::fs::write(src.join("maison bleue.svg"), "<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 10 10'><path d='M0 5L5 0L10 5V10H0Z' fill='#2563eb'/><rect x='4' y='6' width='2' height='4' fill='#fff'/></svg>").unwrap();
+    std::fs::write(src.join("logo.png"), test_png(80, 40)).unwrap();
+    std::fs::write(src.join("faux.ai"), b"%!PS-Adobe-3.0 Illustrator").unwrap();
+    h.state_mut().import_presets(&[src.join("maison bleue.svg"), src.join("logo.png"), src.join("faux.ai")]);
+    h.run_steps(2);
+    assert!(matches!(h.state().dialogs.last(), Some(Dialog::Message { text, .. }) if text.contains("faux.ai") && text.contains("SVG")), "le fichier refusé est expliqué");
+    key(&mut h, Key::Escape);
+    h.run_steps(3);
+    shot(&mut h, "142-presets-dossier");
+    let names: Vec<String> = h.state().user_presets.iter().map(|p| p.1.name.clone()).collect();
+    assert_eq!(names, ["logo", "maison bleue"]);
+    // Posé dans une case, le SVG est fait de tracés modifiables.
+    let first = h.state().project.shots[0].id;
+    let i = names.iter().position(|n| n == "maison bleue").unwrap();
+    h.state_mut().drop_preset(&PresetRef::User(i), first, kurbo::Point::new(800.0, 450.0));
+    assert_eq!(items(&h, 0)[0].children().len(), 2);
+    let i = names.iter().position(|n| n == "logo").unwrap();
+    h.state_mut().drop_preset(&PresetRef::User(i), first, kurbo::Point::new(300.0, 450.0));
+    h.run_steps(3);
+    shot(&mut h, "143-presets-poses");
+    // L'image suit dans le fichier du projet, même sans le preset.
+    let f = home().join("avec-presets.storycraft");
+    assert!(h.state_mut().save_to(&f));
+    let (p, a) = store::load(&f).unwrap();
+    assert!(p.used_assets().iter().all(|k| a.get(k).is_some()) && p.used_assets().len() == 1);
+    // Enregistrer une sélection range le preset dans le dossier affiché.
+    run(&mut h, Cmd::SavePreset);
+    key(&mut h, Key::Enter);
+    assert_eq!(h.state().user_presets.iter().filter(|p| p.0.parent() == Some(&root.join("Décors"))).count(), 3);
+    // Glisser un preset sur un dossier.
+    h.state_mut().presets.folder = None;
+    library::create_folder(&root, "Logos").unwrap();
+    h.state_mut().reload_presets();
+    h.run_steps(3);
+    let tile = h.get_all_by_label("logo").last().unwrap().rect().center();
+    let to = h.get_by_label("Logos").rect().center();
+    shot(&mut h, "142b-presets-dossiers");
+    drag(&mut h, tile, to);
+    h.run_steps(3);
+    assert!(root.join("Logos/logo.png").exists() && !root.join("Décors/logo.png").exists());
+    // Filtrer par dossier ; chercher regarde partout.
+    click_label(&mut h, "Logos");
+    h.run_steps(2);
+    assert!(h.query_by_label("maison bleue").is_none());
+    h.state_mut().preset_query = "maison".into();
+    h.run_steps(2);
+    assert!(h.query_by_label("maison bleue").is_some());
+    h.state_mut().preset_query.clear();
+    // Ce que le Finder change apparaît au retour dans l'app.
+    std::fs::write(root.join("depuis le finder.svg"), "<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 9 9'><circle cx='4' cy='4' r='3'/></svg>").unwrap();
+    let ctx = h.ctx.clone();
+    h.state_mut().presets_tick(&ctx);
+    for focused in [false, true] {
+        h.event(Event::WindowFocused(focused));
+        h.input_mut().focused = focused;
+        h.run_steps(2);
+    }
+    for _ in 0..100 {
+        h.run_steps(1);
+        if h.state().user_presets.iter().any(|p| p.1.name == "depuis le finder") {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    assert!(h.state().user_presets.iter().any(|p| p.1.name == "depuis le finder"));
+    // Partager : tout en un fichier, repris ailleurs.
+    let pack = home().join("partage.storypresets");
+    let files: Vec<PathBuf> = h.state().user_presets.iter().map(|p| p.0.clone()).collect();
+    assert!(h.state_mut().export_presets_to(&pack, &root, &files));
+    let other = home().join("autres-presets");
+    let _ = std::fs::remove_dir_all(&other);
+    h.state_mut().set_presets_dir(Some(other.clone()));
+    assert!(h.state().user_presets.is_empty());
+    h.state_mut().import_presets(std::slice::from_ref(&pack));
+    assert_eq!((h.state().user_presets.len(), h.state().presets.folders.len()), (files.len(), 2));
+    // Réglages.
+    std::fs::write(other.join("abime.svg"), "<svg").unwrap();
+    h.state_mut().settings_dialog(crate::settings::Page::Presets);
+    h.run_steps(3);
+    shot(&mut h, "144-reglages-presets");
+    assert_eq!(h.state().presets.errors.len(), 1);
+    key(&mut h, Key::Escape);
+    // Supprimer un dossier.
+    h.state_mut().delete_preset_folder("Logos");
+    assert!(!other.join("Logos").exists() && h.state().user_presets.len() == files.len() - 1);
+    h.state_mut().set_presets_dir(None);
+    assert!(h.state().presets.root.ends_with("presets"));
+}
+
+#[test]
+fn v04_en_anglais_et_en_clair() {
+    let mut h = filled();
+    h.state_mut().set_ui_lang(Some(Lang::EN));
+    let ctx = h.ctx.clone();
+    h.state_mut().settings.theme = store::Theme::Light;
+    crate::theme::choose(&ctx, store::Theme::Light);
+    let s = h.state().new_send();
+    h.state_mut().record_send(&s);
+    let ids: Vec<u64> = h.state().project.shots.iter().map(|s| s.id).collect();
+    h.state_mut().mutate("", |p| {
+        let d = p.add_day("");
+        p.schedule(&ids[..3], Some(d), None);
+        p.shots[0].place = "Studio".into();
+        p.shots[1].duree = "?".into();
+        p.shots[0].set_value("voix", "word ".repeat(40));
+        p.target = "5 s".into();
+    });
+    run(&mut h, Cmd::ToggleSchedule);
+    shot(&mut h, "150-en-tournage");
+    run(&mut h, Cmd::ToggleSchedule);
+    for (c, name) in [(Cmd::Check, "151-en-verifier"), (Cmd::Revisions, "152-en-revisions"), (Cmd::Versions, "153-en-versions"), (Cmd::Export, "154-en-export"), (Cmd::New, "155-en-nouveau")] {
+        run(&mut h, c);
+        h.run_steps(2);
+        if name.contains("export") {
+            h.state_mut().dialogs.pop();
+            h.state_mut().export_list_dialog();
+            h.run_steps(3);
+            shot(&mut h, "154b-en-liste");
+            h.state_mut().dialogs.pop();
+            h.state_mut().export_args = None;
+            run(&mut h, Cmd::Export);
+            click_label(&mut h, "Send as V2");
+            h.run_steps(2);
+        }
+        shot(&mut h, name);
+        key(&mut h, Key::Escape);
+    }
+    h.state_mut().preset_cat = Some(presets::CATEGORIES.len());
+    h.state_mut().tab = Tab::Page;
+    h.state_mut().settings_dialog(crate::settings::Page::Presets);
+    h.run_steps(3);
+    shot(&mut h, "156-en-presets");
+    key(&mut h, Key::Escape);
+    h.state_mut().tab = Tab::Shot;
+    h.state_mut().activate(Some(ids[0]));
+    h.run_steps(3);
+    shot(&mut h, "157-en-plan");
+    let old = Project { lang: Lang::EN, ..h.state().project.clone() };
+    let pages = list::scenes(&old, &Assets::default(), &list::Options::new(&old));
+    assert!(!pages.is_empty());
+    let _ = date::long(past::now(), Lang::EN);
+    let miss: Vec<String> = i18n::missing().into_iter().filter(|m| !m.ends_with(" mm")).collect();
+    assert!(miss.is_empty(), "{miss:?}");
+    crate::theme::choose(&ctx, store::Theme::Dark);
 }

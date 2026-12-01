@@ -395,6 +395,11 @@ impl StoryApp {
         });
         self.cursor(ui, resp, tool, pos);
         let Some(pos) = pos else { return };
+        // Le champ ouvert garde ses clics : le curseur, la sélection et le double-clic s'y font.
+        let typing = self.editor_id().and_then(|id| ui.ctx().read_response(id)).is_some_and(|r| r.interact_rect.contains(pos));
+        if pressed && typing {
+            return;
+        }
         if pressed && resp.contains_pointer() && self.dialogs.is_empty() {
             // Cliquer ailleurs valide la saisie en cours.
             if self.text_edit.is_some() {
@@ -407,7 +412,7 @@ impl StoryApp {
                 }
             });
             self.press(tool, pos, mods);
-        } else if resp.double_clicked() && self.dialogs.is_empty() {
+        } else if resp.double_clicked() && !typing && self.dialogs.is_empty() {
             // Le double-clic arrive après le second relâchement.
             self.double_click(tool, pos);
         }
@@ -543,7 +548,7 @@ impl StoryApp {
             }
             self.crop = None;
             if let Some((_, z)) = self.zone_at(pos) {
-                self.start_field(z.slot);
+                self.start_field(z.slot, Some(pos));
             } else if let Some(i) = self.cell_at(pos) {
                 let id = self.project.shots[i].id;
                 self.activate(Some(id));
@@ -1384,7 +1389,17 @@ impl StoryApp {
         });
     }
 
-    pub fn start_field(&mut self, slot: Slot) {
+    /// Identifiant du champ ouvert sur la page.
+    fn editor_id(&self) -> Option<egui::Id> {
+        match (&self.field_edit, &self.text_edit) {
+            (Some(e), _) => Some(field_id(&e.slot)),
+            (_, Some(t)) => Some(text_id(t.node)),
+            _ => None,
+        }
+    }
+
+    /// Ouvre un champ ; `at` : le clic qui l'ouvre.
+    pub fn start_field(&mut self, slot: Slot, at: Option<Pos2>) {
         match &slot {
             Slot::Num(id) | Slot::Duration(id) | Slot::Field(id, _) => {
                 let id = *id;
@@ -1395,7 +1410,9 @@ impl StoryApp {
         self.selection.clear();
         self.history.key.clear();
         let text = self.slot_text(&slot);
-        self.field_edit = Some(FieldEdit { slot, text, focus: true, popup: true });
+        // Un numéro automatique se remplace d'un coup : personne ne l'a écrit.
+        let at = at.filter(|_| !matches!(&slot, Slot::Num(id) if self.project.shot(*id).is_some_and(|s| s.num.is_none())));
+        self.field_edit = Some(FieldEdit { slot, text, focus: true, at, popup: true });
     }
 
     fn field_editor(&mut self, ui: &mut egui::Ui) {
@@ -1415,7 +1432,7 @@ impl StoryApp {
                 .unwrap_or_default(),
             _ => Vec::new(),
         };
-        let id = egui::Id::unique(("field-edit", format!("{:?}", e.slot)));
+        let id = field_id(&e.slot);
         let (tab, back, esc) = ui.input_mut(|i| {
             (
                 i.consume_key(egui::Modifiers::NONE, egui::Key::Tab),
@@ -1432,7 +1449,7 @@ impl StoryApp {
             .id(id)
             .font(font_id)
             .text_color(Color32::from_gray(0x16))
-            .background_color(Color32::from_rgb(0xff, 0xf2, 0xe6))
+            .background_color(theme::mix(Color32::WHITE, theme::accent(), 0.1))
             .margin(egui::Margin::symmetric(2, 1))
             .return_key(Some(shift_enter))
             .desired_width(w - 4.0);
@@ -1442,17 +1459,16 @@ impl StoryApp {
             .scope_builder(egui::UiBuilder::new().max_rect(at), |ui| {
                 ui.visuals_mut().widgets.inactive.bg_stroke = Stroke::new(1.0, theme::accent());
                 ui.visuals_mut().selection.stroke = Stroke::new(1.5, theme::accent());
-                ui.add(te.min_size(vec2(w, min_h)))
+                te.min_size(vec2(w, min_h)).show(ui)
             })
             .inner;
+        let (galley, origin) = (out.galley.clone(), out.galley_pos);
+        let out = out.response.response;
         // Le clic qui ouvre le champ se termine hors de lui : on tient le focus jusqu'au relâchement.
         if e.focus {
             e.focus = ui.input(|i| i.pointer.any_down() || i.pointer.any_released());
             out.request_focus();
-            let mut st = egui::TextEdit::load_state(ui.ctx(), id).unwrap_or_default();
-            let n = e.text.chars().count();
-            st.cursor.set_char_range(Some(egui::text::CCursorRange::two(egui::text::CCursor::new(0), egui::text::CCursor::new(n))));
-            st.store(ui.ctx(), id);
+            place_cursor(ui, id, &galley, origin, e.at);
         }
         if out.changed() {
             e.popup = true;
@@ -1491,7 +1507,7 @@ impl StoryApp {
             if let Some(i) = zones.iter().position(|s| *s == e.slot) {
                 let n = zones.len();
                 let next = zones[if back { (i + n - 1) % n } else { (i + 1) % n }].clone();
-                self.start_field(next);
+                self.start_field(next, None);
                 return;
             }
         }
@@ -1509,14 +1525,17 @@ impl StoryApp {
     pub fn start_text(&mut self, shot: u64, node: NodeId, created: bool) {
         self.activate(Some(shot));
         self.selection = vec![node];
-        self.text_edit = Some(TextEditing { shot, node, focus: true, created });
+        self.text_edit = Some(TextEditing { shot, node, focus: true, at: None, created });
         if !created {
             self.history.key.clear();
         }
     }
 
     fn text_editor(&mut self, ui: &mut egui::Ui) {
-        let Some((shot, node, focus, created)) = self.text_edit.as_ref().map(|t| (t.shot, t.node, t.focus, t.created)) else { return };
+        if let Some(t) = self.text_edit.as_mut().filter(|t| t.focus && t.at.is_none() && !t.created) {
+            t.at = ui.input(|i| i.pointer.latest_pos());
+        }
+        let Some((shot, node, focus, created, clicked)) = self.text_edit.as_ref().map(|t| (t.shot, t.node, t.focus, t.created, t.at)) else { return };
         let Some(Node { kind: Kind::Text(body), .. }) = self.project.shot(shot).and_then(|s| find(&s.items, node)).cloned() else {
             self.text_edit = None;
             return;
@@ -1527,7 +1546,7 @@ impl StoryApp {
         let k = full.determinant().abs().sqrt() as f32;
         let font = (body.size as f32 * k).max(9.0);
         let (w, _) = body.local_size();
-        let id = egui::Id::unique(("text-edit", node));
+        let id = text_id(node);
         let mut text = body.text.clone();
         let esc = ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape));
         let font_id = if body.bold { theme::semibold(font) } else { FontId::proportional(font) };
@@ -1541,8 +1560,7 @@ impl StoryApp {
         let out = ui
             .scope_builder(egui::UiBuilder::new().max_rect(at), |ui| {
                 ui.visuals_mut().selection.stroke = Stroke::new(1.5, theme::handle());
-                ui.add(
-                    egui::TextEdit::multiline(&mut text)
+                egui::TextEdit::multiline(&mut text)
                         .id(id)
                         .font(font_id)
                         .text_color(theme::to_egui(body.color))
@@ -1550,12 +1568,17 @@ impl StoryApp {
                         .margin(egui::Margin::symmetric(3, 2))
                         .align(egui::Align2([halign, egui::Align::Min]))
                         .desired_rows(1)
-                        .desired_width(width),
-                )
+                        .desired_width(width)
+                        .show(ui)
             })
             .inner;
+        let (galley, at) = (out.galley.clone(), out.galley_pos);
+        let out = out.response.response;
         if focus {
             out.request_focus();
+            if !created {
+                place_cursor(ui, id, &galley, at, clicked);
+            }
             let hold = ui.input(|i| i.pointer.any_down() || i.pointer.any_released());
             if let Some(t) = &mut self.text_edit {
                 t.focus = hold;
@@ -1660,4 +1683,29 @@ impl StoryApp {
     pub fn test_rotation(&self) -> Pos2 {
         self.rotation_handle(self.active.unwrap(), &self.selection_box().unwrap()).0
     }
+}
+
+fn field_id(slot: &Slot) -> egui::Id {
+    egui::Id::unique(("field-edit", format!("{slot:?}")))
+}
+
+fn text_id(node: NodeId) -> egui::Id {
+    egui::Id::unique(("text-edit", node))
+}
+
+/// Curseur d'un champ qui vient de s'ouvrir : où le clic l'a mis, étendu si le bouton reste enfoncé, ou tout le texte.
+fn place_cursor(ui: &egui::Ui, id: egui::Id, galley: &egui::Galley, origin: Pos2, at: Option<Pos2>) {
+    use egui::text::{CCursor, CCursorRange};
+    let range = match at {
+        None => CCursorRange::two(CCursor::new(0), galley.end()),
+        Some(at) => {
+            let start = galley.cursor_from_pos(at - origin);
+            let now = ui.input(|i| i.pointer.latest_pos()).unwrap_or(at);
+            // Un clic tremblé ne sélectionne rien.
+            if now.distance(at) > 4.0 { CCursorRange::two(start, galley.cursor_from_pos(now - origin)) } else { CCursorRange::one(start) }
+        }
+    };
+    let mut st = egui::TextEdit::load_state(ui.ctx(), id).unwrap_or_default();
+    st.cursor.set_char_range(Some(range));
+    st.store(ui.ctx(), id);
 }

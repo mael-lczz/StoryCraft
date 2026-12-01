@@ -20,6 +20,8 @@ enum Act {
     Export(ExportArgs),
     Agents(Vec<(usize, bool)>),
     Version(VersionAct),
+    Revision(crate::revisions::RevisionAct),
+    GoTo(storycraft_core::check::Issue),
     ImportShots,
 }
 
@@ -45,7 +47,9 @@ impl StoryApp {
             Dialog::NewProject(_) => max.min(1080.0),
             Dialog::Settings(_) | Dialog::ImportShots(_) => max.min(760.0),
             Dialog::Versions(_) => max.min(820.0),
-            Dialog::Export(_) | Dialog::Update => 460.0,
+            Dialog::Revisions(_) => max.min(980.0),
+            Dialog::Check => 520.0,
+            Dialog::Export(_) | Dialog::Update => 480.0,
             _ => 420.0,
         };
         // Un identifiant par sorte de dialogue : chacun garde sa propre taille.
@@ -74,14 +78,19 @@ impl StoryApp {
                 Dialog::Name { title, text, what, focus } => {
                     ui.heading(*title);
                     ui.add_space(4.0);
-                    let e = ui.add(egui::TextEdit::singleline(text).hint_text(tr("Nom")).desired_width(f32::INFINITY));
+                    let hint = if matches!(what, NameWhat::Target(_)) { tr("ex. 30 s, 1:20 ; vide : aucune") } else { tr("Nom") };
+                    let e = ui.add(egui::TextEdit::singleline(text).hint_text(hint).desired_width(f32::INFINITY));
                     if *focus {
                         *focus = false;
                         e.request_focus();
                     }
                     buttons(ui, &mut |ui| {
                         // Une séquence peut rester sans nom.
-                        let ok = !text.trim().is_empty() || *what == NameWhat::Sequence;
+                        let ok = match what {
+                            NameWhat::Sequence => true,
+                            NameWhat::Target(_) => text.trim().is_empty() || storycraft_core::parse_duration(text).is_some(),
+                            _ => !text.trim().is_empty(),
+                        };
                         let clicked = ui.add_enabled_ui(ok, |ui| primary(ui, tr("Enregistrer"))).inner;
                         if ok && (clicked || enter) {
                             act = Some(Act::Name(*what, text.trim().to_string()));
@@ -127,6 +136,16 @@ impl StoryApp {
                 }
                 Dialog::Versions(list) => {
                     act = self.versions_body(ui, list).map(Act::Version);
+                }
+                Dialog::Revisions(list) => {
+                    act = self.revisions_body(ui, list).map(Act::Revision);
+                }
+                Dialog::Check => {
+                    let (pick, close) = self.check_body(ui);
+                    act = pick.map(Act::GoTo).or(close.then_some(Act::Close));
+                    if enter {
+                        act = Some(Act::Close);
+                    }
                 }
                 Dialog::ImportShots(picker) => {
                     let (go, cancel) = self.picker_body(ui, picker, enter);
@@ -220,7 +239,9 @@ impl StoryApp {
                         VersionAct::Restore => self.restore_version(*list),
                         VersionAct::Copy => self.copy_version(*list),
                         VersionAct::Keep => {
-                            self.keep_version(Duration::ZERO);
+                            if self.keep_version(Duration::ZERO) {
+                                self.touch();
+                            }
                             self.versions_dialog();
                         }
                         VersionAct::Clear => {
@@ -234,6 +255,16 @@ impl StoryApp {
                     }
                 }
             }
+            Some(Act::Revision(v)) => {
+                if let Dialog::Revisions(list) = d {
+                    self.revision_act(*list, v);
+                }
+            }
+            Some(Act::GoTo(i)) => {
+                // Un contrôle ouvert depuis l'export referme aussi l'export.
+                self.dialogs.clear();
+                self.go_to_issue(&i);
+            }
             Some(Act::ImportShots) => {
                 if let Dialog::ImportShots(p) = d {
                     self.import_picked(&p);
@@ -246,6 +277,7 @@ impl StoryApp {
             }
             Some(Act::Discard(after)) => self.go(after),
             Some(Act::Name(NameWhat::Preset, n)) => self.save_preset(n),
+            Some(Act::Name(w @ (NameWhat::NewFolder | NameWhat::RenameFolder | NameWhat::RenamePreset), n)) => self.name_in_library(w, &n),
             Some(Act::Name(NameWhat::Template, n)) => {
                 if self.user_templates.iter().any(|t| t.1.name == n) {
                     self.dialogs.push(Dialog::Confirm {
@@ -263,6 +295,14 @@ impl StoryApp {
                 self.mutate("", |p| p.make_sequence(&ids, &n));
                 self.show_shots = true;
             }
+            Some(Act::Name(NameWhat::Target(id), t)) => self.mutate("", |p| p.sequence_mut(id).into_iter().for_each(|s| s.target = t.clone())),
+            Some(Act::Confirm(ConfirmWhat::DeleteFolder(f))) => self.delete_preset_folder(&f),
+            Some(Act::Confirm(ConfirmWhat::DeleteRevision(id))) => {
+                self.assets.1.revisions.retain(|r| r.id != id);
+                self.cache = Default::default();
+                self.touch();
+                self.revisions_dialog();
+            }
             Some(Act::Confirm(ConfirmWhat::OverwriteTemplate(n))) => self.save_template(n),
             Some(Act::Confirm(ConfirmWhat::OverwriteImages(dir, a))) => {
                 self.export_images_to(&dir, &a);
@@ -271,9 +311,11 @@ impl StoryApp {
                 self.export_timeline_to(&p, &a);
             }
             Some(Act::Confirm(ConfirmWhat::Versions)) => {
+                self.assets.1.versions.clear();
                 if let Some(p) = &self.path {
-                    store::clear_versions(p);
+                    store::clear_legacy(p);
                 }
+                self.touch();
             }
             Some(Act::Confirm(ConfirmWhat::Recoveries)) => {
                 for p in std::mem::take(&mut self.recoveries) {
@@ -310,8 +352,12 @@ impl StoryApp {
             return;
         };
         ctx.request_repaint_after(left);
-        egui::Area::new(egui::Id::unique("toast")).order(egui::Order::Tooltip).interactable(false).anchor(egui::Align2::CENTER_TOP, vec2(0.0, 50.0)).show(ctx, |ui| {
+        // Chaque message a sa zone : elle garderait sinon la largeur du précédent.
+        let max = (ctx.content_rect().width() - 80.0).min(760.0);
+        egui::Area::new(egui::Id::unique(("toast", t))).order(egui::Order::Tooltip).interactable(false).anchor(egui::Align2::CENTER_TOP, vec2(0.0, 50.0)).show(ctx, |ui| {
             Frame::new().fill(theme::control()).corner_radius(6.0).inner_margin(Margin::symmetric(14, 8)).stroke(Stroke::new(1.0, theme::outline())).show(ui, |ui| {
+                let w = ui.painter().layout_no_wrap(t.clone(), egui::TextStyle::Body.resolve(ui.style()), theme::text()).size().x;
+                ui.set_max_width(w.min(max).ceil() + 1.0);
                 ui.label(t.as_str());
             });
         });

@@ -6,7 +6,7 @@ StoryCraft est une application native écrite en Rust (egui). Elle vise d'abord 
 
 *[Read in English](README.md)*
 
-Version 0.3.0. Projet indépendant, dans les conventions de la suite ArtCraft, non affilié à ArtCraft.
+Version 0.4.0. Projet indépendant, dans les conventions de la suite ArtCraft, non affilié à ArtCraft.
 
 ---
 
@@ -23,6 +23,10 @@ Version 0.3.0. Projet indépendant, dans les conventions de la suite ArtCraft, n
 - Numéro automatique (modifiable), durée par plan et durée totale.
 - Séquences : regrouper les plans, les numéroter 1A, 1B…, voir la durée de chacune.
 - Statut par plan (à faire, validé, tourné), avec une couleur.
+- Durée visée par projet et par séquence, avec le dépassement. Temps de voix estimé par plan, par un simple calcul, avec une alerte si la voix est trop longue.
+- Plan de tournage : les plans par jour et par lieu, sans changer l'ordre de l'histoire. Liste de plans imprimable, avec vignettes et cases à cocher.
+- Révisions : envoyer une « V1 », suivre ce qui change ensuite, comparer plan par plan, reprendre un plan, imprimer les changements.
+- Contrôle du projet avant export : cases vides, durées manquantes, textes coupés, voix trop longues.
 - Vue grille de tous les plans, pour les réordonner visuellement.
 - Rechercher et remplacer dans tous les champs, séquences et textes dessinés compris.
 - Copie de plans d'un projet à un autre, avec dessins, images, champs et séquences.
@@ -38,16 +42,17 @@ Version 0.3.0. Projet indépendant, dans les conventions de la suite ArtCraft, n
 - Repères de composition (tiers, zones sûres, 9:16 compris) et calque fantôme du plan précédent : à l'écran seulement, jamais exportés.
 - Import d'image avec recadrage dans la case ; plusieurs images d'un coup, une par plan ; collage d'images, de textes et de fichiers.
 - 113 presets à glisser dans les cases : personnages, flèches, cadres et décor. Ils restent modifiables, et une sélection peut devenir un preset personnel.
+- Presets personnels en dossiers, dans un dossier à ouvrir dans le Finder. Import de SVG, AI et PDF (en tracés modifiables quand c'est possible), PNG, JPG et autres images ; partage en un seul fichier `.storypresets`.
 
 ### Fichiers
-- Projets `.storycraft`, sauvegarde automatique au délai réglable, récupération, historique de versions, projets récents avec vignettes.
+- Projets `.storycraft`, sauvegarde automatique au délai réglable, récupération, historique de versions dans le fichier du projet, projets récents avec vignettes. Les images importées sont aussi dans le fichier.
 - Export PDF vectoriel, fidèle à l'aperçu, de toutes les pages ou d'une partie.
 - PDF de présentation : couverture, logo, champs techniques masqués.
 - Timeline DaVinci Resolve (FCPXML ou EDL) : une image par plan à sa durée, séquences en marqueurs.
 - Export des plans en PNG ou JPG. Liste de plans en CSV, à exporter et à importer.
 
 ### Paramètres
-- Thème sombre ou clair, dossiers par défaut, raccourcis clavier modifiables, langue de l'interface.
+- Thème sombre ou clair, couleur d'accentuation au choix, dossiers par défaut, presets, raccourcis clavier modifiables, langue de l'interface.
 - Vérification des mises à jour, désactivée par défaut : l'app prévient d'une nouvelle version et ne l'installe que sur un clic. Voir [Confidentialité](#confidentialité).
 
 ### Agents IA
@@ -87,7 +92,7 @@ cargo test --workspace
 cargo run --release -p storycraft-core --example export_matrice -- sortie
 ```
 
-La seconde commande exporte environ 90 PDF (tous les formats de page, portrait, paysage, tous les ratios, 1 à 9 cases) et leur aperçu. `packaging/verif/pdfcheck.swift` les compare avec le moteur PDF de macOS.
+La seconde commande exporte environ 105 PDF (tous les formats de page, portrait, paysage, tous les ratios, 1 à 9 cases) et leur aperçu. `packaging/verif/pdfcheck.swift` les compare avec le moteur PDF de macOS.
 
 ## Prise en main
 
@@ -97,10 +102,13 @@ La seconde commande exporte environ 90 PDF (tous les formats de page, portrait, 
 - **Mise en page** : onglets Page et Champs.
 - **Séquences** : sélectionner des plans dans la liste, puis « Plan › Nouvelle séquence… ». Double-clic sur son nom pour la renommer, glisser pour déplacer tous ses plans.
 - **Magnétisme** : l'aimant en bas à droite. Cmd (Ctrl) pendant le geste le suspend.
+- **Plan de tournage** : l'icône de calendrier en bas à droite, ou ⌥⌘P. Glisser des plans vers un jour ou un lieu ; « Imprimer la liste… » exporte le tableau.
+- **Révisions** : dans la fenêtre d'export PDF, cocher « Envoyer comme V1 ». Ensuite, « Fichier › Révisions… » compare et reprend.
+- **Vérifier le projet** : « Fichier › Vérifier le projet… ».
 - **Repères et calque fantôme** : l'icône de grille en bas à droite, à côté de la vue grille.
 - **Copier des plans** : ⌘K, puis ⇧⌘K dans ce projet ou un autre. « Fichier › Importer » reprend aussi des plans d'un autre projet, un découpage CSV ou plusieurs images.
 - **Rechercher et remplacer** : ⌘F.
-- **Paramètres** : ⌘, ou la roue dentée : thème, langues, enregistrement, raccourcis, valeurs par défaut, agents IA.
+- **Paramètres** : ⌘, ou la roue dentée : thème et couleur d'accentuation, langues, enregistrement, presets, raccourcis, valeurs par défaut, agents IA.
 - **Images** : icône de la barre d'outils, ou glisser un fichier depuis le Finder sur une case.
 
 ## Agents IA (MCP)
@@ -131,12 +139,12 @@ Pour un autre agent, « Copier la configuration » dans cette page donne le text
 | Domaine | Outils |
 |---|---|
 | Projet | `get_project`, `new_project`, `open_project`, `save_project` |
-| Export | `export_pdf`, `export_images`, `export_csv`, `export_timeline` |
+| Export | `export_pdf`, `export_images`, `export_csv`, `export_timeline`, `export_shot_list` |
 | Import | `import_csv`, `import_images`, `import_shots` |
 | Mise en page et champs | `list_templates`, `set_layout`, `set_fields` |
-| Plans | `get_shot`, `add_shots`, `update_shots`, `move_shot`, `duplicate_shot`, `delete_shots`, `set_sequences`, `find_replace` |
+| Plans | `get_shot`, `add_shots`, `update_shots`, `move_shot`, `duplicate_shot`, `delete_shots`, `set_sequences`, `set_schedule`, `find_replace` |
 | Dessin | `list_presets`, `draw`, `update_items`, `delete_items` |
-| Contrôle | `render` (PNG d'un plan ou d'une page), `undo` |
+| Contrôle | `render` (PNG d'un plan ou d'une page), `check_project`, `get_changes`, `undo` |
 
 ### Sécurité
 
@@ -163,14 +171,16 @@ Pour un autre agent, « Copier la configuration » dans cette page donne le text
 
 | Quoi | Où |
 |---|---|
-| Projet `.storycraft` | zip : `project.json` + `images/` |
-| Réglages, modèles, presets personnels, récupération, historique de versions | `~/Library/Application Support/StoryCraft` (macOS), `%APPDATA%\StoryCraft` (Windows), `~/.local/share/StoryCraft` (Linux) |
+| Projet `.storycraft` | zip : `project.json` + `images/` + `past/` (historique de versions et révisions) |
+| Réglages, modèles, presets personnels (dossier au choix), récupération | `~/Library/Application Support/StoryCraft` (macOS), `%APPDATA%\StoryCraft` (Windows), `~/.local/share/StoryCraft` (Linux) |
 
 La sauvegarde automatique écrit dans le fichier du projet quatre secondes après la dernière modification (délai et désactivation dans les paramètres). Un projet jamais enregistré est copié dans `recuperation` et proposé au lancement suivant.
 
-Une version du projet est gardée à l'enregistrement, puis toutes les dix minutes de travail (« Fichier › Historique des versions… »). L'historique reste sur l'ordinateur, hors du fichier du projet, et dépend de l'emplacement de ce fichier.
+Une version du projet est gardée à l'enregistrement, puis toutes les dix minutes de travail (« Fichier › Historique des versions… »). L'historique et les révisions sont dans le fichier du projet : ils le suivent s'il est déplacé ou envoyé. « Fichier › Copie à envoyer, sans historique… » en enregistre une copie sans eux. L'historique que la version 0.3 gardait sur l'ordinateur passe dans le fichier au premier enregistrement.
 
-Un projet ouvert dans la version 0.3 s'enregistre dans un nouveau format que les versions précédentes ne savent pas lire. Les projets des versions 0.1 et 0.2 s'ouvrent tels quels.
+Un projet ouvert dans la version 0.4 s'enregistre dans un nouveau format que les versions précédentes ne savent pas lire. Les projets des versions 0.1, 0.2 et 0.3 s'ouvrent tels quels.
+
+Les images importées de plus de 4096 px sont réduites, et certains formats sont convertis : gardez vos originaux.
 
 ## Confidentialité
 

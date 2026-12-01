@@ -9,7 +9,8 @@ use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
 /// 1 : V0.1. 2 : langue du projet et séquences. 3 : format de page, statuts, palette, opacité, couverture.
-pub const FORMAT_VERSION: u32 = 3;
+/// 4 : durées visées, voix, planning, et dans le fichier l'historique et les révisions.
+pub const FORMAT_VERSION: u32 = 4;
 
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Ratio {
@@ -148,6 +149,15 @@ pub struct FieldDef {
     pub visible: bool,
     /// Lignes réservées dans la page.
     pub lines: u8,
+    /// Texte lu à voix haute ; `None` : selon le champ d'origine.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub spoken: Option<bool>,
+}
+
+impl FieldDef {
+    pub fn is_spoken(&self) -> bool {
+        self.spoken.unwrap_or(matches!(self.id.as_str(), "voix" | "dialogue"))
+    }
 }
 
 /// Tout ce qu'un modèle de mise en page enregistre.
@@ -172,6 +182,7 @@ fn field(id: &str, label: &str, place: Place, lines: u8, options: &[&str]) -> Fi
         options: options.iter().map(|s| s.to_string()).collect(),
         visible: true,
         lines,
+        spoken: None,
     }
 }
 
@@ -284,6 +295,9 @@ pub struct Shot {
     pub seq: Option<u64>,
     #[serde(default, skip_serializing_if = "Status::is_todo")]
     pub status: Status,
+    /// Lieu de tournage.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub place: String,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -291,6 +305,31 @@ pub struct Sequence {
     pub id: u64,
     #[serde(default)]
     pub name: String,
+    /// Durée visée, telle que saisie ; vide : aucune.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub target: String,
+}
+
+/// Jour de tournage et ses plans, dans l'ordre prévu.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct Day {
+    pub id: u64,
+    #[serde(default)]
+    pub name: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub date: String,
+    #[serde(default)]
+    pub shots: Vec<u64>,
+}
+
+/// Débit de voix d'origine, en mots par minute.
+pub const VOICE_RATE: u32 = 150;
+
+fn voice_rate() -> u32 {
+    VOICE_RATE
+}
+fn is_voice_rate(v: &u32) -> bool {
+    *v == VOICE_RATE
 }
 
 impl Shot {
@@ -333,6 +372,15 @@ pub struct Project {
     pub palette: Vec<Rgba>,
     #[serde(default, skip_serializing_if = "Cover::is_default")]
     pub cover: Cover,
+    /// Durée visée, telle que saisie ; vide : aucune.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub target: String,
+    /// Débit de la voix, en mots par minute.
+    #[serde(default = "voice_rate", skip_serializing_if = "is_voice_rate")]
+    pub voice_rate: u32,
+    /// Plan de tournage.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub days: Vec<Day>,
 }
 
 fn yes() -> bool {
@@ -363,6 +411,9 @@ impl Project {
             seq_numbers: true,
             palette: Vec::new(),
             cover: Cover::default(),
+            target: String::new(),
+            voice_rate: VOICE_RATE,
+            days: Vec::new(),
         };
         for i in 0..shots {
             p.add_shot(i);
@@ -429,6 +480,7 @@ impl Project {
     /// Remet d'accord plans et séquences : ordre des plans, séquences vides retirées, séquence coupée
     /// en deux par une autre dédoublée.
     pub fn fix_sequences(&mut self) {
+        self.fix_days();
         if self.sequences.is_empty() && self.shots.iter().all(|s| s.seq.is_none()) {
             return;
         }
@@ -445,7 +497,7 @@ impl Project {
                 let seq = if let Some(k) = old.iter().position(|q| q.id == s) {
                     Some(old.remove(k))
                 } else {
-                    out.iter().find(|q| q.id == s).map(|q| q.name.clone()).map(|name| Sequence { id: self.id(), name })
+                    out.iter().find(|q| q.id == s).map(|q| q.name.clone()).map(|name| Sequence { id: self.id(), name, target: String::new() })
                 };
                 run = seq.map(|q| {
                     let id = q.id;
@@ -462,7 +514,7 @@ impl Project {
         let first = self.shots.iter().position(|s| ids.contains(&s.id))?;
         self.move_shots(ids, first, None);
         let id = self.id();
-        self.sequences.push(Sequence { id, name: name.trim().into() });
+        self.sequences.push(Sequence { id, name: name.trim().into(), target: String::new() });
         for s in self.shots.iter_mut().filter(|s| ids.contains(&s.id)) {
             s.seq = Some(id);
         }
@@ -522,6 +574,12 @@ impl Project {
     pub fn sequence_seconds(&self, id: u64) -> f64 {
         self.shots.iter().filter(|s| s.seq == Some(id)).map(|s| s.seconds()).sum()
     }
+    pub fn target_seconds(&self) -> Option<f64> {
+        parse_duration(&self.target).filter(|d| *d > 0.0)
+    }
+    pub fn sequence_target(&self, id: u64) -> Option<f64> {
+        self.sequences.iter().find(|s| s.id == id).and_then(|s| parse_duration(&s.target)).filter(|d| *d > 0.0)
+    }
     /// « Séquence 1 : Cuisine ».
     pub fn sequence_title(&self, rank: usize, lang: Lang) -> String {
         let n = rank + 1;
@@ -529,6 +587,84 @@ impl Project {
             "" => lang.fill("Séquence {n}", &[("n", &n)]),
             name => lang.fill("Séquence {n} : {nom}", &[("n", &n), ("nom", &name)]),
         }
+    }
+
+    // --- Plan de tournage ------------------------------------------------------------------------
+
+    /// Un plan n'est prévu qu'une fois, et les plans supprimés quittent le planning.
+    fn fix_days(&mut self) {
+        let mut left: std::collections::HashSet<u64> = if self.days.is_empty() { return } else { self.shots.iter().map(|s| s.id).collect() };
+        for d in &mut self.days {
+            d.shots.retain(|id| left.remove(id));
+        }
+    }
+    pub fn add_day(&mut self, name: &str) -> u64 {
+        let id = self.id();
+        self.days.push(Day { id, name: name.trim().into(), ..Default::default() });
+        id
+    }
+    pub fn day(&self, id: u64) -> Option<&Day> {
+        self.days.iter().find(|d| d.id == id)
+    }
+    pub fn day_mut(&mut self, id: u64) -> Option<&mut Day> {
+        self.days.iter_mut().find(|d| d.id == id)
+    }
+    pub fn day_of(&self, shot: u64) -> Option<usize> {
+        self.days.iter().position(|d| d.shots.contains(&shot))
+    }
+    /// « Jour 2 », ou son nom.
+    pub fn day_title(&self, k: usize, lang: Lang) -> String {
+        match self.days[k].name.trim() {
+            "" => lang.fill("Jour {n}", &[("n", &(k + 1))]),
+            n => n.into(),
+        }
+    }
+    pub fn day_seconds(&self, k: usize) -> f64 {
+        self.days[k].shots.iter().filter_map(|id| self.shot(*id)).map(|s| s.seconds()).sum()
+    }
+    /// Plans prévus aucun jour, dans l'ordre de l'histoire.
+    pub fn unplanned(&self) -> Vec<u64> {
+        let on: std::collections::HashSet<u64> = self.days.iter().flat_map(|d| d.shots.iter().copied()).collect();
+        self.shots.iter().map(|s| s.id).filter(|id| !on.contains(id)).collect()
+    }
+    /// Place des plans dans un jour, devant `before` (à la fin sinon), ou hors planning.
+    pub fn schedule(&mut self, ids: &[u64], day: Option<u64>, before: Option<u64>) {
+        let mut before = before;
+        // Le repère qui bouge lui-même laisse sa place au plan suivant.
+        if let Some(d) = day.and_then(|d| self.day(d)) {
+            while let Some(b) = before.filter(|b| ids.contains(b)) {
+                before = d.shots.iter().position(|s| *s == b).and_then(|i| d.shots.get(i + 1)).copied();
+            }
+        }
+        let ids: Vec<u64> = ids.iter().copied().filter(|id| self.shot(*id).is_some()).collect();
+        for d in &mut self.days {
+            d.shots.retain(|s| !ids.contains(s));
+        }
+        if let Some(d) = day.and_then(|d| self.day_mut(d)) {
+            let at = before.and_then(|b| d.shots.iter().position(|s| *s == b)).unwrap_or(d.shots.len());
+            d.shots.splice(at..at, ids);
+        }
+        self.fix_days();
+    }
+    /// Plans regroupés par lieu de tournage, dans l'ordre d'apparition des lieux.
+    pub fn by_place(&self, ids: &[u64]) -> Vec<(String, Vec<u64>)> {
+        let mut out: Vec<(String, Vec<u64>)> = Vec::new();
+        for id in ids {
+            let Some(s) = self.shot(*id) else { continue };
+            let place = s.place.trim();
+            match out.iter_mut().find(|g| g.0 == place) {
+                Some(g) => g.1.push(*id),
+                None => out.push((place.into(), vec![*id])),
+            }
+        }
+        out
+    }
+    /// Lieux déjà saisis, triés.
+    pub fn places(&self) -> Vec<String> {
+        let mut v: Vec<String> = self.shots.iter().map(|s| s.place.trim().to_string()).filter(|p| !p.is_empty()).collect();
+        v.sort_by_key(|p| p.to_lowercase());
+        v.dedup();
+        v
     }
 
     // --- Langue ----------------------------------------------------------------------------------
@@ -866,5 +1002,38 @@ mod tests {
             all.dedup();
             assert_eq!(all.len(), 12);
         }
+    }
+
+    #[test]
+    fn planning() {
+        let mut p = project(5);
+        let id = ids(&p);
+        let (a, b) = (p.add_day(""), p.add_day("Extérieurs"));
+        p.schedule(&id[..3], Some(a), None);
+        assert_eq!((p.day_title(0, Lang::FR), p.day_title(1, Lang::FR)), ("Jour 1".into(), "Extérieurs".into()));
+        assert_eq!(p.unplanned(), &id[3..]);
+        p.schedule(&[id[4]], Some(a), Some(id[1]));
+        assert_eq!(p.days[0].shots, [id[0], id[4], id[1], id[2]]);
+        // Devant un plan qui bouge lui-même.
+        p.schedule(&[id[4], id[1]], Some(a), Some(id[4]));
+        assert_eq!(p.days[0].shots, [id[0], id[4], id[1], id[2]]);
+        p.schedule(&[id[0]], Some(b), None);
+        assert_eq!((p.days[0].shots.len(), p.days[1].shots.clone(), p.day_of(id[0])), (3, vec![id[0]], Some(1)));
+        p.schedule(&[id[0]], None, None);
+        assert_eq!(p.unplanned(), [id[0], id[3]]);
+        // L'ordre de l'histoire et les numéros ne changent pas ; un plan supprimé quitte le planning.
+        assert_eq!((ids(&p), numbers(&p)), (id.clone(), "1 2 3 4 5".into()));
+        p.shots.retain(|s| s.id != id[1]);
+        p.fix_sequences();
+        assert_eq!(p.days[0].shots, [id[4], id[2]]);
+        // Les copies ne sont pas prévues, mais gardent leur lieu.
+        p.shots[1].place = "Studio".into();
+        p.duplicate_shot(1);
+        assert_eq!((p.shots[2].place.as_str(), p.day_of(p.shots[2].id)), ("Studio", None));
+        p.shot_mut(id[4]).unwrap().place = "Parc".into();
+        p.shots[0].place = "Parc".into();
+        let groups = p.by_place(&[id[4], id[2], id[0]]);
+        assert_eq!(groups, [("Parc".to_string(), vec![id[4], id[0]]), ("Studio".to_string(), vec![id[2]])]);
+        assert_eq!(p.places(), ["Parc", "Studio"]);
     }
 }

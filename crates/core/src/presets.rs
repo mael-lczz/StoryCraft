@@ -134,8 +134,13 @@ fn svg(d: &str) -> Vec<SubPath> {
 
 /// Sous-tracés éditables à partir d'un chemin SVG.
 pub fn svg_paths(d: &str) -> Result<Vec<SubPath>, String> {
-    let mut out: Vec<SubPath> = Vec::new();
     let path = BezPath::from_svg(d).map_err(|e| tf!("chemin SVG invalide ({e})", e = e))?;
+    Ok(sub_paths(&path))
+}
+
+/// Sous-tracés éditables d'un chemin.
+pub fn sub_paths(path: &BezPath) -> Vec<SubPath> {
+    let mut out: Vec<SubPath> = Vec::new();
     let curve = |out: &mut Vec<SubPath>, a: Point, b: Point, p: Point| {
         let s = out.last_mut().unwrap();
         s.anchors.last_mut().unwrap().hout = Some(a);
@@ -144,6 +149,17 @@ pub fn svg_paths(d: &str) -> Result<Vec<SubPath>, String> {
     for el in path.elements() {
         match *el {
             PathEl::MoveTo(p) => out.push(SubPath { anchors: vec![Anchor::corner(p.x, p.y)], closed: false }),
+            // Après une fermeture, un tracé peut reprendre de son point de départ.
+            _ if el != &PathEl::ClosePath && out.last().is_none_or(|s| s.closed) => {
+                let from = out.last().map_or(Point::ZERO, |s| s.anchors[0].p);
+                out.push(SubPath { anchors: vec![Anchor { p: from, hin: None, hout: None }], closed: false });
+                match *el {
+                    PathEl::LineTo(p) => out.last_mut().unwrap().anchors.push(Anchor::corner(p.x, p.y)),
+                    PathEl::QuadTo(c, p) => curve(&mut out, from.lerp(c, 2.0 / 3.0), p.lerp(c, 2.0 / 3.0), p),
+                    PathEl::CurveTo(a, b, p) => curve(&mut out, a, b, p),
+                    _ => {}
+                }
+            }
             PathEl::LineTo(p) => out.last_mut().unwrap().anchors.push(Anchor::corner(p.x, p.y)),
             PathEl::QuadTo(c, p) => {
                 let from = out.last().unwrap().anchors.last().unwrap().p;
@@ -161,7 +177,7 @@ pub fn svg_paths(d: &str) -> Result<Vec<SubPath>, String> {
             }
         }
     }
-    Ok(out)
+    out
 }
 
 fn styled(fill: Option<Rgba>, width: f64) -> Style {

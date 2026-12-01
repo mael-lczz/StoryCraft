@@ -18,6 +18,8 @@ pub struct NewDoc {
     pub setup: Setup,
     pub title: String,
     pub shots: usize,
+    /// Durée visée, telle que saisie.
+    pub target: String,
     pub lang: Lang,
     /// Nom du modèle à enregistrer, si l'utilisateur le saisit.
     pub naming: Option<String>,
@@ -27,6 +29,9 @@ impl NewDoc {
     pub fn project(&self) -> Project {
         let mut p = Project::create(self.setup.clone(), self.lang, self.shots.clamp(1, MAX_SHOTS));
         p.title = self.title.trim().into();
+        if parse_duration(&self.target).is_some() {
+            p.target = self.target.trim().into();
+        }
         p
     }
 }
@@ -37,7 +42,7 @@ impl StoryApp {
         let lang = self.settings.new_lang();
         let setup = self.settings.setup(&self.templates[i], lang);
         let shots = setup.per_page.min(2) as usize;
-        self.dialogs.push(Dialog::NewProject(Box::new(NewDoc { template: Some(i), setup, title: String::new(), shots, lang, naming: None })));
+        self.dialogs.push(Dialog::NewProject(Box::new(NewDoc { template: Some(i), setup, title: String::new(), shots, target: String::new(), lang, naming: None })));
     }
 
     /// `true` : créer le projet.
@@ -213,6 +218,13 @@ impl StoryApp {
         section(ui, tr("Nombre de plans"));
         let e = ui.add(DragValue::new(&mut d.shots).speed(0.1).range(1..=MAX_SHOTS));
         e.on_hover_text(tr("Glisser pour changer, ou cliquer pour taper"));
+        section(ui, tr("Durée visée"));
+        ui.horizontal(|ui| {
+            ui.add(egui::TextEdit::singleline(&mut d.target).id(egui::Id::unique("new-target")).desired_width(130.0).hint_text(tr("ex. 30 s")));
+            if !d.target.trim().is_empty() && parse_duration(&d.target).is_none() {
+                ui.label(RichText::new(tr("durée non reconnue")).color(theme::warn()).size(11.5));
+            }
+        });
         for (place, title) in [(Place::Below, tr("Champs sous l'image")), (Place::Technical, tr("Champs techniques"))] {
             section(ui, title);
             for f in d.setup.fields.iter_mut().filter(|f| f.place == place) {

@@ -370,6 +370,34 @@ impl StoryApp {
         if ui.add(egui::TextEdit::singleline(&mut t).id(egui::Id::unique("panel-title")).desired_width(f32::INFINITY).hint_text(tr("Titre"))).changed() {
             self.set_slot(&Slot::Title, t);
         }
+        section(ui, tr("Durée visée"));
+        ui.horizontal(|ui| {
+            let mut t = self.project.target.clone();
+            if ui.add(egui::TextEdit::singleline(&mut t).id(egui::Id::unique("panel-target")).hint_text(tr("ex. 30 s, 1:20 ; vide : aucune")).desired_width(150.0)).changed() {
+                self.mutate("type:target", |p| p.target = t.clone());
+            }
+            if !t.trim().is_empty() && parse_duration(&t).is_none() {
+                ui.label(RichText::new(tr("durée non reconnue")).color(theme::warn()).size(11.5));
+            } else if self.project.target_seconds().is_some() {
+                let (d, over) = crate::checks::duration_text(self.project.total_seconds(), self.project.target_seconds());
+                ui.label(RichText::new(d).color(if over { theme::warn() } else { theme::faint() }).size(12.0));
+            }
+        });
+        section(ui, tr("Débit de la voix"));
+        ui.horizontal(|ui| {
+            let rate = self.project.voice_rate;
+            let mut new = rate;
+            for (r, l) in speech::RATES.into_iter().zip([tr("Lent"), tr("Normal##débit"), tr("Rapide")]) {
+                if ui.selectable_label(rate == r, l).clicked() {
+                    new = r;
+                }
+            }
+            ui.add(DragValue::new(&mut new).range(40..=600));
+            ui.label(RichText::new(tr("mots/min")).color(theme::faint()).size(12.0));
+            if new != rate {
+                self.mutate("prop:voice", |p| p.voice_rate = new);
+            }
+        });
         section(ui, tr("Langue du projet"));
         if let Some(l) = lang_combo(ui, "project-lang", self.project.lang) {
             self.mutate("", |p| p.set_lang(l));
@@ -468,7 +496,7 @@ impl StoryApp {
             if ui.button(tr("+ Ajouter un champ")).clicked() {
                 let id = self.mutate("", |p| {
                     let id = p.setup.new_field_id();
-                    let f = FieldDef { id: id.clone(), label: p.lang.tr("Nouveau champ").into(), place, kind: FieldKind::Text, options: Vec::new(), visible: true, lines: 1 };
+                    let f = FieldDef { id: id.clone(), label: p.lang.tr("Nouveau champ").into(), place, kind: FieldKind::Text, options: Vec::new(), visible: true, lines: 1, spoken: None };
                     p.setup.fields.push(f);
                     id
                 });
@@ -567,6 +595,10 @@ impl StoryApp {
                     }
                 }
             });
+            let mut spoken = f.is_spoken();
+            if ui.checkbox(&mut spoken, tr("Texte lu à voix haute")).on_hover_text(tr("Compte dans le temps de voix du plan. Ce qui est entre crochets ne se lit pas.")).changed() {
+                self.mutate("", |p| p.setup.fields[i].spoken = Some(spoken));
+            }
             if f.place == Place::Below {
                 ui.horizontal(|ui| {
                     ui.label(RichText::new(tr("Lignes réservées")).color(theme::faint()));
@@ -597,6 +629,7 @@ impl StoryApp {
     // --- Presets ---------------------------------------------------------------------------------
 
     fn presets_panel(&mut self, ui: &mut Ui) {
+        self.presets.rect = ui.max_rect();
         let lib = presets::library();
         let mine = presets::CATEGORIES.len();
         ui.horizontal(|ui| {
@@ -645,14 +678,19 @@ impl StoryApp {
                     .map(PresetRef::Builtin),
             );
         }
+        if self.preset_cat == Some(mine) {
+            self.library_bar(ui);
+        }
         if self.preset_cat.is_none() || self.preset_cat == Some(mine) {
             let words = presets::fold(&self.preset_query);
             let hit = |n: &str| words.split_whitespace().all(|w| presets::fold(n).contains(w));
-            items.extend(self.user_presets.iter().enumerate().filter(|(_, p)| hit(&p.1.name)).map(|(i, _)| PresetRef::User(i)));
+            // La recherche regarde dans tous les dossiers.
+            let inside = |f: &std::path::Path| searching || self.preset_cat != Some(mine) || self.presets.shows(f);
+            items.extend(self.user_presets.iter().enumerate().filter(|(_, p)| hit(&p.1.name) && inside(&p.0)).map(|(i, _)| PresetRef::User(i)));
         }
         if items.is_empty() {
             ui.add_space(8.0);
-            faint(ui, if self.preset_cat == Some(mine) && !searching { tr("Aucun preset personnel. Sélectionne des objets puis « Enregistrer comme preset ».") } else { tr("Aucun preset trouvé.") });
+            faint(ui, if self.preset_cat == Some(mine) && !searching { tr("Aucun preset ici. Sélectionne des objets puis « Enregistrer comme preset », ou glisse des fichiers SVG, AI, PNG, JPG…") } else { tr("Aucun preset trouvé.") });
             return;
         }
         faint(ui, tr("Glisse un preset dans une case, ou double-clique pour l'ajouter au plan actif."));
@@ -714,21 +752,18 @@ impl StoryApp {
                 self.insert_preset_centered(r);
                 ui.close();
             }
-            if let PresetRef::User(i) = r
-                && ui.button(tr("Supprimer ce preset…")).clicked()
-            {
-                if let Some((path, p)) = self.user_presets.get(*i) {
-                    self.dialogs.push(Dialog::Confirm {
-                        title: tr("Supprimer ce preset ?").into(),
-                        text: tf!("Le preset « {nom} » sera définitivement supprimé de ta bibliothèque.", nom = p.name),
-                        ok: tr("Supprimer"),
-                        what: ConfirmWhat::DeleteFile(path.clone()),
-                    });
-                }
-                ui.close();
+            if let PresetRef::User(i) = r {
+                self.user_preset_menu(ui, *i);
             }
         });
-        resp.on_hover_text(name);
+        let tip = match r {
+            PresetRef::User(i) => self.preset_tip(*i),
+            _ => None,
+        };
+        resp.on_hover_text(match tip {
+            Some(t) => format!("{name}\n{t}"),
+            None => name,
+        });
     }
 
     pub fn insert_preset_centered(&mut self, r: &PresetRef) {

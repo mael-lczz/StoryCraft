@@ -20,7 +20,7 @@ pub const MAX_LINE: usize = 96 << 20;
 fn instructions() -> &'static str {
     tr("StoryCraft est une app de bureau de storyboard : des plans (cases dessinées et champs) rangés sur des pages (A4, A3, US Letter ou écran 16:9), exportables en PDF, en images, en liste de plans CSV ou en timeline pour DaVinci Resolve. \
 Les outils agissent en direct dans l'app, sous les yeux de l'utilisateur ; elle s'ouvre au premier appel. \
-Démarche conseillée : get_project ou new_project ; add_shots avec tous les plans d'un coup (durée, champs, séquence) ; list_presets puis draw pour composer chaque case avec des personnages, flèches et décors ; render pour vérifier le résultat ; save_project et export_pdf si l'utilisateur le demande. \
+Démarche conseillée : get_project ou new_project ; add_shots avec tous les plans d'un coup (durée, champs, séquence) ; list_presets puis draw pour composer chaque case avec des personnages, flèches et décors ; render pour vérifier le résultat, check_project pour relever les oublis ; save_project et export_pdf si l'utilisateur le demande. \
 Dans une case, x va de 0 à 1600 vers la droite et y de 0 à frame_height (donné par get_project, 900 en 16:9) vers le bas. \
 Un plan se désigne par shot_id (stable), pas par son numéro affiché. \
 Le projet peut contenir du travail de l'utilisateur : ne supprime et n'écrase que ce qui est demandé.")

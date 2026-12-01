@@ -14,17 +14,19 @@ use storycraft_core::*;
 pub enum Page {
     General,
     Files,
+    Presets,
     Keys,
     Defaults,
     Agents,
 }
 
 impl Page {
-    const ALL: [Page; 5] = [Page::General, Page::Files, Page::Keys, Page::Defaults, Page::Agents];
+    const ALL: [Page; 6] = [Page::General, Page::Files, Page::Presets, Page::Keys, Page::Defaults, Page::Agents];
     fn id(self) -> &'static str {
         match self {
             Page::General => "settings-general",
             Page::Files => "settings-files",
+            Page::Presets => "settings-presets",
             Page::Keys => "settings-keys",
             Page::Defaults => "settings-defaults",
             Page::Agents => "settings-agents",
@@ -34,6 +36,7 @@ impl Page {
         match self {
             Page::General => ("settings", tr("Général")),
             Page::Files => ("save", tr("Enregistrement")),
+            Page::Presets => ("library", tr("Presets")),
             Page::Keys => ("sc-keys", tr("Raccourcis clavier")),
             Page::Defaults => ("file-plus", tr("Valeurs par défaut")),
             Page::Agents => ("star", tr("Agents IA (MCP)")),
@@ -55,11 +58,14 @@ impl StoryApp {
         if page == Page::Files {
             self.recoveries = store::recoveries();
         }
+        if page == Page::Presets {
+            self.reload_presets();
+        }
         self.recording = None;
         self.settings_field = None;
     }
 
-    fn keep_settings(&mut self) {
+    pub fn keep_settings(&mut self) {
         if let Err(e) = self.settings.save() {
             self.error(tr("Enregistrement impossible"), e);
         }
@@ -93,6 +99,7 @@ impl StoryApp {
             column(ui, page.id(), w, h, |ui| match *page {
                 Page::General => self.settings_general(ui),
                 Page::Files => self.settings_files(ui),
+                Page::Presets => self.settings_presets(ui),
                 Page::Keys => self.settings_keys(ui),
                 Page::Defaults => self.settings_defaults(ui),
                 Page::Agents => self.settings_agents(ui),
@@ -111,6 +118,21 @@ impl StoryApp {
                 }
             }
         });
+        section(ui, tr("Couleur d'accentuation"));
+        ui.horizontal(|ui| {
+            let now = self.settings.accent;
+            let shown = now.unwrap_or(storycraft_core::Rgba::rgb(0xff, 0x8f, 0x3f));
+            let mut new = self.accent_well(ui, shown);
+            if ui.add_enabled(now.is_some(), egui::Button::new(tr("Rétablir l'orange"))).clicked() {
+                new = Some(None);
+            }
+            if let Some(c) = new.filter(|c| *c != now) {
+                self.settings.accent = c;
+                theme::set_accent(ui.ctx(), c);
+                self.keep_settings();
+            }
+        });
+        faint(ui, tr("Éclaircie ou assombrie si elle se confond avec le fond."));
         section(ui, tr("Langue de l'interface"));
         let system = tf!("Langue du système ({langue})", langue = Lang::system().name());
         if let Some(l) = optional_lang(ui, "ui-lang", self.settings.lang, &system) {
@@ -212,7 +234,7 @@ impl StoryApp {
                 ui.label(RichText::new(tr("au plus")).color(theme::faint()));
             }
         });
-        faint(ui, tr("Une version est gardée à l'enregistrement, puis toutes les dix minutes de travail. Les images ne sont stockées qu'une fois."));
+        faint(ui, tr("Une version est gardée à l'enregistrement, puis toutes les dix minutes de travail. L'historique est dans le fichier du projet ; les images n'y sont qu'une fois."));
         divider(ui);
         section(ui, tr("Récupération"));
         ui.checkbox(&mut self.settings.recovery, tr("Garder une copie des projets jamais enregistrés"));

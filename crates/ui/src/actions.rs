@@ -12,7 +12,7 @@ impl StoryApp {
     pub fn run(&mut self, ctx: &egui::Context, cmd: Cmd) {
         let needs_project = !matches!(
             cmd,
-            Cmd::New | Cmd::Open | Cmd::OpenRecent(_) | Cmd::ClearRecent | Cmd::ToggleAutosave | Cmd::ToggleSnap | Cmd::Settings | Cmd::Quit | Cmd::Shortcuts | Cmd::Agents | Cmd::About | Cmd::ImportCsv | Cmd::CheckUpdates | Cmd::Guide(_) | Cmd::ToggleGhost
+            Cmd::New | Cmd::Open | Cmd::OpenRecent(_) | Cmd::ClearRecent | Cmd::ToggleAutosave | Cmd::ToggleSnap | Cmd::Settings | Cmd::Quit | Cmd::Shortcuts | Cmd::Agents | Cmd::About | Cmd::ImportCsv | Cmd::ImportPresets | Cmd::PresetsFolder | Cmd::CheckUpdates | Cmd::Guide(_) | Cmd::ToggleGhost
         );
         if needs_project && !self.open {
             return;
@@ -66,13 +66,18 @@ impl StoryApp {
                     self.pick_shots_from(&p);
                 }
             }
+            Cmd::ImportPresets => self.import_presets_dialog(),
+            Cmd::PresetsFolder => self.open_presets_folder(),
             Cmd::Versions => self.versions_dialog(),
             Cmd::SaveVersion => {
-                if self.path.is_none() || self.settings.versions == 0 {
+                if self.settings.versions == 0 {
                     self.versions_dialog();
                 } else {
                     self.finish_edits();
                     let kept = self.keep_version(std::time::Duration::ZERO);
+                    if kept {
+                        self.touch();
+                    }
                     self.toast(if kept { tr("Version gardée.") } else { tr("Cette version est déjà dans l'historique.") });
                 }
             }
@@ -98,6 +103,14 @@ impl StoryApp {
                 let _ = self.settings.save();
             }
             Cmd::ToggleGrid => self.toggle_grid(),
+            Cmd::ToggleSchedule => self.toggle_schedule(),
+            Cmd::Check => self.check_dialog(),
+            Cmd::Revisions => self.revisions_dialog(),
+            Cmd::SaveClean => self.save_clean(),
+            Cmd::ToggleChanges => {
+                self.settings.show_changes = !self.settings.show_changes;
+                let _ = self.settings.save();
+            }
             Cmd::Tool(t) => self.set_tool(t),
             Cmd::CheckUpdates => self.check_updates(ctx, true),
             Cmd::Export => self.export_dialog(),
@@ -122,7 +135,7 @@ impl StoryApp {
             Cmd::Delete => {
                 if self.tool == Tool::Direct && !self.anchors.is_empty() {
                     self.delete_anchors();
-                } else if self.grid && self.selection.is_empty() {
+                } else if (self.grid || self.schedule) && self.selection.is_empty() {
                     self.delete_shots();
                 } else {
                     self.delete_selection();
@@ -805,7 +818,8 @@ impl StoryApp {
             n.walk_mut(&mut |n| n.id = 0);
         }
         let name = if name.trim().is_empty() { tr("Sans nom").to_string() } else { name.trim().to_string() };
-        match store::save_user_preset(&store::UserPreset::new(name.clone(), nodes, &self.assets)) {
+        let folder = self.presets.folder.clone().unwrap_or_default();
+        match library::save(&self.presets.root, &folder, &store::UserPreset::new(name.clone(), nodes, &self.assets)) {
             Ok(_) => {
                 self.reload_libraries();
                 self.preset_cat = Some(presets::CATEGORIES.len());

@@ -7,11 +7,11 @@ use crate::state::*;
 use crate::theme;
 use crate::widgets::*;
 use egui::{Align2, Color32, Sense, Stroke, TextureHandle, TextureOptions, Ui, pos2, vec2};
-use storycraft_core::store::{self, Version};
+use storycraft_core::past::Frozen;
 use storycraft_core::*;
 
 pub struct VersionList {
-    pub list: Vec<Version>,
+    pub list: Vec<Frozen>,
     pub at: usize,
     loaded: Option<Loaded>,
 }
@@ -29,10 +29,7 @@ pub enum VersionAct {
 
 impl StoryApp {
     pub fn versions_dialog(&mut self) {
-        let Some(p) = &self.path else {
-            return self.error(tr("Historique des versions"), tr("Enregistre d'abord le projet : son historique commence là. D'ici là, la récupération garde une copie."));
-        };
-        let list = store::versions(p);
+        let list = self.assets.1.versions.clone();
         self.dialogs.push(Dialog::Versions(Box::new(VersionList { list, at: 0, loaded: None })));
     }
 
@@ -42,11 +39,13 @@ impl StoryApp {
         if self.settings.versions == 0 {
             faint(ui, tr("L'historique est désactivé dans les paramètres."));
         }
+        let kb = self.assets.1.versions_bytes().div_ceil(1024);
+        faint(ui, &tf!("Enregistré dans le fichier du projet ({n} Ko, images non comprises). Pour envoyer le projet sans lui : « Fichier › Copie à envoyer, sans historique… ».", n = kb));
         let h = (ui.ctx().content_rect().height() - 230.0).clamp(240.0, 440.0);
         if d.loaded.as_ref().is_none_or(|l| l.0 != d.at)
             && let Some(v) = d.list.get(d.at)
         {
-            let res = store::load_version(&v.file);
+            let res = v.load(&self.assets);
             let tex = res.as_ref().ok().and_then(|(p, a)| preview(ui, p, a));
             d.loaded = Some((d.at, res, tex));
         }
@@ -63,7 +62,7 @@ impl StoryApp {
                     if on || resp.hovered() {
                         ui.painter().rect_filled(r, 5.0, if on { theme::selected() } else { theme::hover() });
                     }
-                    let t = ago(v.when.elapsed().unwrap_or_default());
+                    let t = ago(v.age());
                     text_in(ui, r.shrink2(vec2(10.0, 0.0)), &t, 13.0, theme::text(), Align2::LEFT_CENTER);
                     let l = tf!("Version {date}", date = t);
                     resp.widget_info(|| egui::WidgetInfo::selected(egui::Role::ListItem, true, on, &l));
@@ -118,13 +117,10 @@ impl StoryApp {
 
     /// Reprend une version : l'état actuel rejoint l'historique et la restauration s'annule.
     pub fn restore_version(&mut self, d: VersionList) {
-        let Some((_, Ok((p, a)), _)) = d.loaded else { return };
+        let Some((_, Ok((p, _)), _)) = d.loaded else { return };
         self.finish_edits();
         self.field_edit = None;
         self.keep_version(std::time::Duration::ZERO);
-        for (k, x) in a.0 {
-            self.assets.0.entry(k).or_insert(x);
-        }
         self.mutate("", |q| *q = p);
         self.active = self.active.filter(|id| self.project.shot(*id).is_some()).or(self.project.shots.first().map(|s| s.id));
         self.selection.clear();
@@ -134,13 +130,13 @@ impl StoryApp {
     }
 
     pub fn copy_version(&mut self, d: VersionList) {
-        if let Some(v) = d.list.get(d.at) {
-            self.guard(After::OpenVersion(v.file.clone()));
+        if let Some((_, Ok((p, _)), _)) = d.loaded {
+            self.guard(After::OpenCopy(Box::new(p)));
         }
     }
 }
 
-fn preview(ui: &Ui, p: &Project, a: &Assets) -> Option<TextureHandle> {
+pub fn preview(ui: &Ui, p: &Project, a: &Assets) -> Option<TextureHandle> {
     let l = layout(&p.setup);
     let scene = page::build(p, &l, a, 0, None).scene;
     let k = (900.0 / scene.w).min(900.0 / scene.h);

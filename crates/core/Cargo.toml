@@ -17,3 +17,9 @@ base64.workspace = true
 dirs.workspace = true
 unicode-normalization = "0.1"
 sys-locale = "0.3"
+# Conversion des presets importés (SVG, AI, PDF).
+hayro-svg = { version = "0.9", default-features = false, features = ["embed-fonts"] }
+resvg = { workspace = true, features = ["text", "system-fonts"] }
+
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
