@@ -33,17 +33,42 @@ pub fn shot_scene(p: &Project, assets: &Assets, i: usize) -> Scene {
     let mut s = Scene { w: f.width(), h: f.height(), ops: Vec::new() };
     s.fill(f.to_path(0.1), Rgba::WHITE);
     s.ops.push(Op::PushClip(f.to_path(0.1)));
-    for n in &p.shots[i].items {
+    for n in p.drawn(&p.shots[i]).iter() {
         n.draw(Affine::IDENTITY, &mut s, assets);
     }
     s.ops.push(Op::PopClip);
     s
 }
 
+/// Le dessin d'un plan, d'un gabarit (bases comprises) ou d'un plan au sol.
+pub fn board_scene(p: &Project, assets: &Assets, id: u64) -> Option<Scene> {
+    if let Some(i) = p.shot_index(id) {
+        return Some(shot_scene(p, assets, i));
+    }
+    let f = p.board_rect(id);
+    let mut s = Scene { w: f.width(), h: f.height(), ops: Vec::new() };
+    s.fill(f.to_path(0.1), Rgba::WHITE);
+    s.ops.push(Op::PushClip(f.to_path(0.1)));
+    if p.master(id).is_some() {
+        for n in p.master_nodes(id) {
+            n.draw(Affine::IDENTITY, &mut s, assets);
+        }
+    } else {
+        crate::floor::draw_floor(p, p.floor(id)?, Affine::IDENTITY, &mut s, assets);
+    }
+    s.ops.push(Op::PopClip);
+    Some(s)
+}
+
 /// Couleur du dessin en un point de la case.
 pub fn color_at(p: &Project, assets: &Assets, i: usize, at: kurbo::Point) -> Option<Rgba> {
+    board_color_at(p, assets, p.shots.get(i)?.id, at)
+}
+
+/// Couleur du dessin en un point d'un plan, d'un gabarit ou d'un plan au sol.
+pub fn board_color_at(p: &Project, assets: &Assets, id: u64, at: kurbo::Point) -> Option<Rgba> {
     let mut pix = tiny_skia::Pixmap::new(1, 1)?;
-    raster::render(&shot_scene(p, assets, i), assets, Affine::translate((0.5 - at.x, 0.5 - at.y)), &mut pix);
+    raster::render(&board_scene(p, assets, id)?, assets, Affine::translate((0.5 - at.x, 0.5 - at.y)), &mut pix);
     let c = pix.pixels()[0].demultiply();
     Some(Rgba::rgb(c.red(), c.green(), c.blue()))
 }

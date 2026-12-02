@@ -65,6 +65,7 @@ pub fn definitions() -> Value {
     let int = |d: &str| json!({"type": "integer", "description": d});
     let b = |d: &str| json!({"type": "boolean", "description": d});
     let shot_id = int(tr("Identifiant du plan (shot_id de get_project)."));
+    let board_id = int(tr("Identifiant du plan (shot_id), d'un gabarit (master_id) ou d'un plan au sol (floor_id), tous dans get_project."));
     let shot = json!({
         "number": s(tr("Numéro affiché. Absent ou vide : numérotation automatique.")),
         "duration": s(tr("Durée : « 3 », « 2,5 s », « 1:20 », « 1 min 5 s ».")),
@@ -160,13 +161,13 @@ pub fn definitions() -> Value {
     let overwrite = b(tr("Remplace un fichier existant. À ne mettre que si l'utilisateur le demande."));
     json!([
         tool("get_project", tr("Lire le projet"), Read, tr("État du projet ouvert : réglages, champs, plans (shot_id, numéro, durée, valeurs), textes qui débordent. À appeler en premier."), json!({}), &[]),
-        tool("get_shot", tr("Lire un plan"), Read, tr("Détail d'un plan et de ses objets dessinés (id, type, position, style)."), json!({"shot_id": shot_id}), &["shot_id"]),
+        tool("get_shot", tr("Lire un plan"), Read, tr("Détail d'un plan et de ses objets dessinés (id, type, position, style). Lit aussi un gabarit ou un plan au sol."), json!({"shot_id": board_id}), &["shot_id"]),
         tool("list_templates", tr("Lister les modèles"), Read, tr("Modèles de mise en page disponibles."), json!({}), &[]),
         tool("list_presets", tr("Chercher un preset"), Read, tr("Cherche dans la bibliothèque d'objets prêts à poser (personnages, flèches, cadres, décor, presets de l'utilisateur) et donne leurs noms et tailles."), json!({
             "query": s(tr("Mots cherchés, en français ou en anglais : « femme assise profil », « fleche courbe rouge », « maison ».")),
             "category": {"type": "string", "enum": presets::CATEGORIES.iter().map(|c| tr(c)).chain([user_category()]).collect::<Vec<_>>()},
         }), &[]),
-        tool("render", tr("Voir le rendu"), Read, tr("Image PNG d'un plan (shot_id) ou d'une page (page, à partir de 1)."), json!({"shot_id": shot_id, "page": int(tr("Numéro de page, à partir de 1.")), "width": int(tr("Largeur en pixels (1000 par défaut, 2000 au plus)."))}), &[]),
+        tool("render", tr("Voir le rendu"), Read, tr("Image PNG d'un plan (shot_id), d'un gabarit, d'un plan au sol ou d'une page (page, à partir de 1)."), json!({"shot_id": board_id, "page": int(tr("Numéro de page, à partir de 1.")), "width": int(tr("Largeur en pixels (1000 par défaut, 2000 au plus)."))}), &[]),
         tool("check_project", tr("Vérifier le projet"), Read, tr("Cases vides, durées manquantes ou illisibles, textes coupés, voix trop longues et durées visées dépassées. Donne aussi le temps de voix estimé de chaque plan."), json!({}), &[]),
         tool("get_changes", tr("Voir les changements"), Read, tr("Révisions envoyées, et plans nouveaux, modifiés, déplacés ou supprimés depuis l'une d'elles (la dernière par défaut)."), json!({"revision": s(tr("Nom de la révision : « V1 »."))}), &[]),
         tool("set_schedule", tr("Régler le plan de tournage"), Edit, tr("Remplace le plan de tournage : des jours et leurs plans, dans l'ordre de tournage. L'ordre de l'histoire ne change pas. Les plans non cités ne sont pas planifiés. Une liste vide retire tous les jours."), json!({
@@ -175,7 +176,7 @@ pub fn definitions() -> Value {
         tool("new_project", tr("Nouveau projet"), Edit, tr("Crée un projet et l'affiche. Refusé si le projet ouvert a des modifications jamais enregistrées."), merge(setup.clone(), &json!({"shots": list(shot.clone(), &[], tr("Plans du projet, dans l'ordre."))})), &[]),
         tool("open_project", tr("Ouvrir un projet"), Edit, tr("Ouvre un fichier .storycraft. Refusé si le projet ouvert a des modifications jamais enregistrées."), json!({"path": file("storycraft")}), &["path"]),
         tool("save_project", tr("Enregistrer"), Edit, tr("Enregistre le projet, dans son fichier si path est absent."), json!({"path": file("storycraft"), "overwrite": overwrite}), &[]),
-        tool("export_pdf", tr("Exporter en PDF"), Edit, tr("Exporte les pages en PDF vectoriel."), json!({"path": file("pdf"), "pages": s(tr("Pages à exporter : « 1-3, 5 » ; toutes si absent.")), "presentation": b(tr("PDF de présentation : couverture, logo et champs techniques masqués.")), "overwrite": overwrite}), &["path"]),
+        tool("export_pdf", tr("Exporter en PDF"), Edit, tr("Exporte les pages en PDF vectoriel."), json!({"path": file("pdf"), "pages": s(tr("Pages à exporter : « 1-3, 5 » ; toutes si absent.")), "presentation": b(tr("PDF de présentation : couverture, logo et champs techniques masqués.")), "floor_plans": b(tr("Imprime les plans au sol, chacun avant les plans de sa séquence.")), "overwrite": overwrite}), &["path"]),
         tool("export_shot_list", tr("Exporter la liste imprimable"), Edit, tr("Exporte la liste de plans en PDF : un tableau avec vignettes et cases à cocher."), json!({
             "path": file("pdf"),
             "order": {"type": "string", "enum": ["story", "shooting"], "description": tr("Ordre de l'histoire ou du tournage (par défaut s'il y a un plan de tournage).")},
@@ -219,9 +220,42 @@ pub fn definitions() -> Value {
         tool("move_shot", tr("Déplacer un plan"), Edit, tr("Déplace un plan dans l'ordre du storyboard."), json!({"shot_id": shot_id, "position": int(tr("Nouveau rang, à partir de 0."))}), &["shot_id", "position"]),
         tool("duplicate_shot", tr("Dupliquer un plan"), Edit, tr("Copie un plan, dessin compris, juste après lui."), json!({"shot_id": shot_id}), &["shot_id"]),
         tool("delete_shots", tr("Supprimer des plans"), Destroy, tr("Supprime des plans et leurs dessins."), json!({"shot_ids": {"type": "array", "items": {"type": "integer"}}}), &["shot_ids"]),
-        tool("draw", tr("Dessiner"), Edit, tr("Ajoute des objets dans la case d'un plan, du fond vers l'avant, et donne leurs id. x de 0 à 1600, y de 0 à frame_height. Les couleurs habituelles sont l'encre #161616 et le blanc."), json!({"shot_id": shot_id, "items": list(item, &["type"], tr("Objets."))}), &["shot_id", "items"]),
-        tool("update_items", tr("Modifier des objets"), Edit, tr("Déplace, transforme ou change le style d'objets dessinés."), json!({"shot_id": shot_id, "items": list(change, &["id"], tr("Changements."))}), &["shot_id", "items"]),
-        tool("delete_items", tr("Supprimer des objets"), Destroy, tr("Supprime des objets dessinés, ou tous ceux du plan avec all."), json!({"shot_id": shot_id, "ids": {"type": "array", "items": {"type": "integer"}}, "all": b(tr("Vide la case (objets verrouillés compris)."))}), &["shot_id"]),
+        tool("draw", tr("Dessiner"), Edit, tr("Ajoute des objets dans la case d'un plan, d'un gabarit ou d'un plan au sol, du fond vers l'avant, et donne leurs id. x de 0 à 1600, y de 0 à frame_height (1200 pour un plan au sol). Les couleurs habituelles sont l'encre #161616 et le blanc."), json!({"shot_id": board_id, "items": list(item, &["type"], tr("Objets."))}), &["shot_id", "items"]),
+        tool("update_items", tr("Modifier des objets"), Edit, tr("Déplace, transforme ou change le style d'objets dessinés."), json!({"shot_id": board_id, "items": list(change, &["id"], tr("Changements."))}), &["shot_id", "items"]),
+        tool("delete_items", tr("Supprimer des objets"), Destroy, tr("Supprime des objets dessinés, ou tous ceux du plan avec all."), json!({"shot_id": board_id, "ids": {"type": "array", "items": {"type": "integer"}}, "all": b(tr("Vide la case (objets verrouillés compris)."))}), &["shot_id"]),
+        tool("add_master", tr("Créer un gabarit"), Edit, tr("Crée un gabarit : des objets communs à plusieurs plans (décor, personnage). Le modifier change tous ses plans. Dessine dedans avec draw (shot_id = master_id), puis applique-le avec apply_master."), json!({
+            "name": s(tr("Nom du gabarit.")),
+            "base_id": int(tr("Gabarit sur lequel il s'appuie (ses objets passent dessous).")),
+            "from_shot_id": int(tr("Plan dont des objets deviennent le gabarit ; il le reçoit aussitôt.")),
+            "item_ids": {"type": "array", "items": {"type": "integer"}, "description": tr("Objets de from_shot_id à prendre ; tous si absent.")},
+        }), &["name"]),
+        tool("update_master", tr("Modifier un gabarit"), Destroy, tr("Renomme un gabarit, change sa base ou le supprime."), json!({
+            "master_id": int(tr("Identifiant du gabarit.")),
+            "name": s(tr("Nouveau nom.")),
+            "base_id": int(tr("Nouvelle base ; 0 : aucune. Une boucle est refusée.")),
+            "delete": {"type": "string", "enum": ["remove", "detach"], "description": tr("Supprime le gabarit ; remove retire ses objets des plans, detach les y laisse comme objets ordinaires.")},
+        }), &["master_id"]),
+        tool("apply_master", tr("Appliquer un gabarit"), Edit, tr("Applique un gabarit à des plans (ou le retire), et le place dans chacun : déplacement, taille, miroir."), json!({
+            "master_id": int(tr("Identifiant du gabarit.")),
+            "shot_ids": {"type": "array", "items": {"type": "integer"}, "description": tr("Plans concernés.")},
+            "dx": n(tr("Déplacement horizontal du gabarit dans la case.")),
+            "dy": n(tr("Déplacement vertical.")),
+            "scale": n(tr("Taille, autour du centre de la case (1 : telle quelle).")),
+            "flip": b(tr("Retourné horizontalement.")),
+            "remove": b(tr("Retire le gabarit de ces plans.")),
+            "detach": b(tr("Ses objets deviennent des objets ordinaires de ces plans.")),
+        }), &["master_id", "shot_ids"]),
+        tool("floor_plan", tr("Plan au sol"), Edit, tr("Ouvre (ou crée) le plan au sol d'une séquence : la scène vue de dessus, 1600 × 1200. Dessine-le avec draw (shot_id = floor_id) et les presets « vue de dessus » ; lie chaque caméra à son plan, et trace l'axe des 180° entre deux personnages."), json!({
+            "sequence": s(tr("Nom de la séquence ; vide ou absent : tout le projet.")),
+            "cameras": list(json!({"item_id": int(tr("Objet caméra du plan au sol.")), "shot_id": int(tr("Plan filmé ; 0 : aucun."))}), &["item_id"], tr("Caméras et plans filmés.")),
+            "axis": {"type": "array", "items": {"type": "integer"}, "description": tr("Deux objets (personnages) entre lesquels passe l'axe des 180° ; [] le retire.")},
+        }), &[]),
+        tool("set_perspective", tr("Grille de perspective"), Edit, tr("Règle la grille de perspective de plans : un, deux ou trois points de fuite (même hors de la case). Elle guide le dessin dans l'app et n'est jamais exportée."), json!({
+            "shot_ids": {"type": "array", "items": {"type": "integer"}, "description": tr("Plans concernés.")},
+            "points": {"type": "array", "items": {"type": "array", "items": {"type": "number"}}, "description": tr("Points de fuite [[x, y], …], de 1 à 3 ; [] retire la grille.")},
+            "density": int(tr("Fuyantes par point, de 4 à 96 (24 par défaut).")),
+            "opacity": n(tr("Opacité de la grille, de 0.05 à 1.")),
+        }), &["shot_ids"]),
         tool("undo", tr("Annuler##défaire"), Edit, tr("Annule la dernière modification faite par ces outils, si l'utilisateur n'a rien changé depuis."), json!({}), &[]),
     ])
 }
@@ -298,6 +332,8 @@ struct FileArgs {
     pages: Option<String>,
     #[serde(default)]
     presentation: bool,
+    #[serde(default)]
+    floor_plans: bool,
     /// export_csv.
     separator: Option<char>,
     #[serde(default)]
@@ -460,6 +496,26 @@ fn find_field(setup: &Setup, key: &str) -> Res<String> {
     })
 }
 
+fn find_board(p: &Project, id: u64) -> Res<()> {
+    p.board(id).map(|_| ()).ok_or_else(|| tf!("Introuvable : {id} n'est ni un plan, ni un gabarit, ni un plan au sol. Les identifiants sont dans get_project.", id = id))
+}
+
+fn find_master(p: &Project, id: u64) -> Res<()> {
+    p.master(id).map(|_| ()).ok_or_else(|| tf!("Gabarit introuvable : master_id {id}.", id = id))
+}
+
+fn masters_json(p: &Project) -> Value {
+    p.masters
+        .iter()
+        .map(|m| json!({"master_id": m.id, "name": m.name, "base_id": m.base, "items": m.items.len(), "shot_ids": p.master_users(m.id)}))
+        .collect()
+}
+
+fn floor_json(p: &Project, f: &Floor) -> Value {
+    let cams: Vec<Value> = f.cameras.iter().map(|(k, v)| json!({"item_id": k, "shot_id": v})).collect();
+    json!({"floor_id": f.id, "title": p.floor_title(f, p.lang), "items": f.items.len(), "cameras": cams, "axis": f.axis, "cameras_across_axis": p.wrong_side(f)})
+}
+
 fn find_shot(p: &Project, id: u64) -> Res<usize> {
     p.shot_index(id).ok_or_else(|| tf!("Plan introuvable : shot_id {id}. Les identifiants sont dans get_project.", id = id))
 }
@@ -570,6 +626,12 @@ fn round(v: f64) -> f64 {
 fn shot_json(p: &Project, i: usize) -> Value {
     let s = &p.shots[i];
     let mut v = json!({"shot_id": s.id, "number": p.shot_number(i), "position": i, "duration": s.duree, "status": s.status, "values": s.values, "items": s.items.len()});
+    if !s.masters.is_empty() {
+        v["masters"] = s.masters.iter().map(|u| json!({"master_id": u.master, "dx": round(u.dx), "dy": round(u.dy), "scale": u.scale, "flip": u.flip, "released_items": u.released.values().collect::<Vec<_>>()})).collect();
+    }
+    if let Some(g) = &s.persp {
+        v["perspective"] = json!({"points": g.points.iter().map(|p| [round(p.x), round(p.y)]).collect::<Vec<_>>(), "density": g.density, "opacity": g.opacity});
+    }
     if let Some(r) = p.sequence_rank(i) {
         v["sequence"] = p.sequences[r].name.clone().into();
     }
@@ -694,6 +756,8 @@ fn project_json(h: &dyn Host) -> Value {
         "fields": fields,
         "shots": (0..p.shots.len()).map(|i| shot_json(p, i)).collect::<Vec<_>>(),
         "overflowing_texts": overflows(p, assets),
+        "masters": masters_json(p),
+        "floor_plans": p.floors.iter().map(|f| floor_json(p, f)).collect::<Vec<_>>(),
     })
 }
 
@@ -935,10 +999,6 @@ fn adopt(p: &mut Project, nodes: &mut [Node]) {
     }
 }
 
-fn render_shot(p: &Project, assets: &Assets, i: usize, width: f64) -> Res<Vec<u8>> {
-    png(&export::shot_scene(p, assets, i), assets, width / FRAME_W)
-}
-
 fn png(s: &Scene, assets: &Assets, k: f64) -> Res<Vec<u8>> {
     raster::render_page(s, assets, k).ok_or(tr("rendu impossible"))?.encode_png().map_err(|e| e.to_string())
 }
@@ -982,10 +1042,15 @@ pub fn call(h: &mut dyn Host, name: &str, args: &Value) -> Res<Reply> {
         "get_shot" => {
             let a: ShotRef = parse(args)?;
             let (p, _) = h.doc().ok_or(no_project())?;
-            let i = find_shot(p, a.shot_id)?;
-            let mut v = shot_json(p, i);
-            v["items"] = p.shots[i].items.iter().map(node_json).collect();
-            v["frame_height"] = round(p.frame_h()).into();
+            find_board(p, a.shot_id)?;
+            let mut v = match (p.shot_index(a.shot_id), p.master(a.shot_id), p.floor(a.shot_id)) {
+                (Some(i), ..) => shot_json(p, i),
+                (_, Some(m), _) => json!({"master_id": m.id, "name": m.name, "base_id": m.base, "shot_ids": p.master_users(m.id)}),
+                (.., Some(f)) => floor_json(p, f),
+                _ => Value::Null,
+            };
+            v["items"] = p.board(a.shot_id).into_iter().flatten().map(node_json).collect();
+            v["frame_height"] = round(p.board_rect(a.shot_id).height()).into();
             one(v)
         }
         "check_project" => {
@@ -1158,7 +1223,11 @@ pub fn call(h: &mut dyn Host, name: &str, args: &Value) -> Res<Reply> {
             let (p, assets) = h.doc().ok_or(no_project())?;
             let w = a.width.unwrap_or(1000.0).clamp(100.0, 2000.0);
             let data = match (a.shot_id, a.page) {
-                (Some(id), None) => render_shot(p, assets, find_shot(p, id)?, w.min(2000.0 / (p.frame_h() / FRAME_W).max(1.0)))?,
+                (Some(id), None) => {
+                    find_board(p, id)?;
+                    let s = export::board_scene(p, assets, id).ok_or(tr("rendu impossible"))?;
+                    png(&s, assets, w.min(2000.0 / (s.h / s.w).max(1.0)) / s.w)?
+                }
                 (None, page) => {
                     let n = page.unwrap_or(1);
                     if n == 0 || n > p.page_count() {
@@ -1224,7 +1293,9 @@ pub fn call(h: &mut dyn Host, name: &str, args: &Value) -> Res<Reply> {
             let pages = export::parse_pages(a.pages.as_deref().unwrap_or_default(), p.page_count())
                 .ok_or_else(|| tf!("Pages entre 1 et {n} attendues.", n = p.page_count()))?;
             may_write(&path, a.overwrite)?;
-            let data = if a.presentation { page::export_presentation(p, assets, &pages, &Default::default())? } else { page::export_pdf_pages(p, assets, &pages)? };
+            let x = revision::Extras { floors: a.floor_plans, ..Default::default() };
+            let present = a.presentation.then(page::Presentation::default);
+            let data = page::export_sent(p, assets, &pages, present.as_ref(), &x, Vec::new())?;
             store::write_atomic(&path, &data)?;
             one(json!({"exported": path, "pages": pages.len(), "overflowing_texts": overflows(p, assets)}))
         }
@@ -1572,13 +1643,18 @@ pub fn call(h: &mut dyn Host, name: &str, args: &Value) -> Res<Reply> {
             let items: Vec<ItemArgs> = a.items.iter().map(parse).collect::<Res<_>>()?;
             let n = items.len();
             edit(h, &tn!(n, "{n} objet dessiné", "{n} objets dessinés"), |p, assets| {
-                let i = find_shot(p, a.shot_id)?;
+                find_board(p, a.shot_id)?;
                 let mut out = Vec::new();
                 for (k, it) in items.iter().enumerate() {
-                    let (mut nodes, behind) = make(it, p.frame_rect(), p.lang, assets).map_err(|e| tf!("Objet {k} : {e}", k = k, e = e))?;
+                    let (mut nodes, behind) = make(it, p.board_rect(a.shot_id), p.lang, assets).map_err(|e| tf!("Objet {k} : {e}", k = k, e = e))?;
                     adopt(p, &mut nodes);
                     out.extend(nodes.iter().map(|n| json!({"id": n.id, "name": n.name})));
-                    let s = &mut p.shots[i].items;
+                    // Une caméra vue de dessus posée sur un plan au sol est reconnue comme caméra.
+                    let camera = it.preset.as_deref().and_then(presets::by_name).is_some_and(|x| presets::is_camera(&x.name));
+                    if camera && let Some(f) = p.floor_mut(a.shot_id) {
+                        f.cameras.extend(nodes.iter().map(|n| (n.id, None)));
+                    }
+                    let s = p.board_mut(a.shot_id).unwrap();
                     let at = if behind { 0 } else { s.len() };
                     s.splice(at..at, nodes);
                 }
@@ -1597,10 +1673,10 @@ pub fn call(h: &mut dyn Host, name: &str, args: &Value) -> Res<Reply> {
             let items: Vec<ChangeArgs> = a.items.iter().map(parse).collect::<Res<_>>()?;
             let n = items.len();
             edit(h, &tn!(n, "{n} objet modifié", "{n} objets modifiés"), |p, _| {
-                let i = find_shot(p, a.shot_id)?;
+                find_board(p, a.shot_id)?;
                 let mut out = Vec::new();
                 for c in &items {
-                    let list = &mut p.shots[i].items;
+                    let list = p.board_mut(a.shot_id).unwrap();
                     let node = find_mut(list, c.id).ok_or_else(|| missing(c.id))?;
                     if node.locked && c.locked != Some(false) {
                         return Err(tf!("L'objet {id} est verrouillé par l'utilisateur.", id = c.id));
@@ -1615,7 +1691,7 @@ pub fn call(h: &mut dyn Host, name: &str, args: &Value) -> Res<Reply> {
                             _ => return Err(tr("order doit valoir « front » ou « back ».").into()),
                         }
                     }
-                    out.extend(find(&p.shots[i].items, c.id).map(node_json));
+                    out.extend(p.board(a.shot_id).and_then(|l| find(l, c.id)).map(node_json));
                 }
                 Ok(json!({"items": out}))
             })
@@ -1635,8 +1711,8 @@ pub fn call(h: &mut dyn Host, name: &str, args: &Value) -> Res<Reply> {
                 return Err(tr("Donne ids, ou all.").into());
             }
             edit(h, tr("objets supprimés"), |p, _| {
-                let i = find_shot(p, a.shot_id)?;
-                let list = &mut p.shots[i].items;
+                find_board(p, a.shot_id)?;
+                let list = p.board_mut(a.shot_id).unwrap();
                 if a.all {
                     list.clear();
                 }
@@ -1647,6 +1723,200 @@ pub fn call(h: &mut dyn Host, name: &str, args: &Value) -> Res<Reply> {
                     remove(list, *id).ok_or_else(|| missing(*id))?;
                 }
                 Ok(json!({"remaining": list.len()}))
+            })
+        }
+        "add_master" => {
+            #[derive(Deserialize)]
+            #[serde(deny_unknown_fields)]
+            struct A {
+                name: String,
+                base_id: Option<u64>,
+                from_shot_id: Option<u64>,
+                item_ids: Option<Vec<u64>>,
+            }
+            let a: A = parse(args)?;
+            edit(h, tr("gabarit créé"), |p, _| {
+                let mut taken = Vec::new();
+                if let Some(s) = a.from_shot_id {
+                    let i = find_shot(p, s)?;
+                    let items = &mut p.shots[i].items;
+                    let ids: Vec<u64> = a.item_ids.clone().unwrap_or_else(|| items.iter().map(|n| n.id).collect());
+                    for id in ids {
+                        let at = items.iter().position(|n| n.id == id).ok_or_else(|| missing(id))?;
+                        taken.push(items.remove(at));
+                    }
+                }
+                let id = p.add_master(&a.name, taken);
+                if let Some(b) = a.base_id {
+                    find_master(p, b)?;
+                    p.master_mut(id).unwrap().base = Some(b);
+                }
+                if let Some(s) = a.from_shot_id {
+                    p.apply_master(id, &[s]);
+                }
+                Ok(json!({"master_id": id, "masters": masters_json(p)}))
+            })
+        }
+        "update_master" => {
+            #[derive(Deserialize)]
+            #[serde(deny_unknown_fields)]
+            struct A {
+                master_id: u64,
+                name: Option<String>,
+                base_id: Option<u64>,
+                delete: Option<String>,
+            }
+            let a: A = parse(args)?;
+            edit(h, tr("gabarit modifié"), |p, _| {
+                find_master(p, a.master_id)?;
+                if let Some(n) = &a.name {
+                    p.master_mut(a.master_id).unwrap().name = n.trim().into();
+                }
+                match a.base_id {
+                    Some(0) => p.master_mut(a.master_id).unwrap().base = None,
+                    Some(b) => {
+                        find_master(p, b)?;
+                        if !p.can_base(a.master_id, b) {
+                            return Err(tr("Refusé : ce gabarit s'appuierait sur lui-même (boucle).").into());
+                        }
+                        p.master_mut(a.master_id).unwrap().base = Some(b);
+                    }
+                    None => {}
+                }
+                match a.delete.as_deref() {
+                    Some("remove") => p.delete_master(a.master_id, Unlink::Remove),
+                    Some("detach") => p.delete_master(a.master_id, Unlink::Detach),
+                    Some(_) => return Err(tr("delete doit valoir « remove » ou « detach ».").into()),
+                    None => {}
+                }
+                Ok(json!({"masters": masters_json(p)}))
+            })
+        }
+        "apply_master" => {
+            #[derive(Deserialize)]
+            #[serde(deny_unknown_fields)]
+            struct A {
+                master_id: u64,
+                shot_ids: Vec<u64>,
+                dx: Option<f64>,
+                dy: Option<f64>,
+                scale: Option<f64>,
+                flip: Option<bool>,
+                #[serde(default)]
+                remove: bool,
+                #[serde(default)]
+                detach: bool,
+            }
+            let a: A = parse(args)?;
+            edit(h, tr("gabarit appliqué"), |p, _| {
+                find_master(p, a.master_id)?;
+                for s in &a.shot_ids {
+                    find_shot(p, *s)?;
+                }
+                if a.remove || a.detach {
+                    for s in &a.shot_ids {
+                        if a.detach { p.detach_master(*s, a.master_id) } else { p.unapply_master(*s, a.master_id) }
+                    }
+                } else {
+                    p.apply_master(a.master_id, &a.shot_ids);
+                    for s in p.shots.iter_mut().filter(|s| a.shot_ids.contains(&s.id)) {
+                        let u = s.masters.iter_mut().find(|u| u.master == a.master_id).unwrap();
+                        u.dx = a.dx.map(num).unwrap_or(u.dx).clamp(-FAR, FAR);
+                        u.dy = a.dy.map(num).unwrap_or(u.dy).clamp(-FAR, FAR);
+                        u.scale = a.scale.map(num).unwrap_or(u.scale).clamp(0.05, 20.0);
+                        u.flip = a.flip.unwrap_or(u.flip);
+                    }
+                }
+                Ok(json!({"masters": masters_json(p)}))
+            })
+        }
+        "floor_plan" => {
+            #[derive(Deserialize)]
+            #[serde(deny_unknown_fields)]
+            struct Cam {
+                item_id: u64,
+                shot_id: Option<u64>,
+            }
+            #[derive(Deserialize)]
+            #[serde(deny_unknown_fields)]
+            struct A {
+                sequence: Option<String>,
+                #[serde(default)]
+                cameras: Vec<Cam>,
+                axis: Option<Vec<u64>>,
+            }
+            let a: A = parse(args)?;
+            edit(h, tr("plan au sol"), |p, _| {
+                let seq = match a.sequence.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+                    None => None,
+                    Some(name) => Some(
+                        p.sequences
+                            .iter()
+                            .find(|q| fold(&q.name) == fold(name))
+                            .map(|q| q.id)
+                            .ok_or_else(|| tf!("Séquence inconnue : « {nom} ».", nom = name))?,
+                    ),
+                };
+                let id = p.ensure_floor(seq);
+                for c in &a.cameras {
+                    if !p.floor(id).unwrap().items.iter().any(|n| n.id == c.item_id) {
+                        return Err(missing(c.item_id));
+                    }
+                    let shot = c.shot_id.filter(|s| *s != 0);
+                    if let Some(s) = shot {
+                        find_shot(p, s)?;
+                    }
+                    p.floor_mut(id).unwrap().cameras.insert(c.item_id, shot);
+                }
+                match a.axis.as_deref() {
+                    Some([]) => p.floor_mut(id).unwrap().axis = None,
+                    Some([x, y]) => {
+                        for k in [x, y] {
+                            if !p.floor(id).unwrap().items.iter().any(|n| n.id == *k) {
+                                return Err(missing(*k));
+                            }
+                        }
+                        p.floor_mut(id).unwrap().axis = Some([*x, *y]);
+                    }
+                    Some(_) => return Err(tr("axis : deux objets, ou [] pour retirer l'axe.").into()),
+                    None => {}
+                }
+                Ok(floor_json(p, p.floor(id).unwrap()))
+            })
+        }
+        "set_perspective" => {
+            #[derive(Deserialize)]
+            #[serde(deny_unknown_fields)]
+            struct A {
+                shot_ids: Vec<u64>,
+                points: Option<Vec<[f64; 2]>>,
+                density: Option<u32>,
+                opacity: Option<f64>,
+            }
+            let a: A = parse(args)?;
+            edit(h, tr("grille de perspective"), |p, _| {
+                let frame = p.frame_rect();
+                for s in &a.shot_ids {
+                    let i = find_shot(p, *s)?;
+                    let g = &mut p.shots[i].persp;
+                    match a.points.as_deref() {
+                        Some([]) => *g = None,
+                        Some(pts) if pts.len() <= Perspective::MAX_POINTS => {
+                            let mut x = g.take().unwrap_or_else(|| Perspective::new(pts.len(), frame));
+                            x.points = pts.iter().map(|q| Point::new(num(q[0]).clamp(-FAR, FAR), num(q[1]).clamp(-FAR, FAR))).collect();
+                            *g = Some(x);
+                        }
+                        Some(_) => return Err(tr("points : de 1 à 3 points de fuite.").into()),
+                        None if g.is_none() => *g = Some(Perspective::new(1, frame)),
+                        None => {}
+                    }
+                    if let Some(x) = g {
+                        x.density = a.density.unwrap_or(x.density);
+                        x.opacity = a.opacity.unwrap_or(x.opacity);
+                        x.sanitize(frame);
+                    }
+                }
+                Ok(json!({"shots": a.shot_ids.iter().filter_map(|s| p.shot_index(*s)).map(|i| shot_json(p, i)).collect::<Vec<_>>()}))
             })
         }
         "undo" => {
@@ -1673,6 +1943,8 @@ fn spot_json(s: &search::Spot, text: &str) -> Value {
         Place(id) => json!({"shot_id": id, "field": "place"}),
         Day(id) => json!({"day_id": id, "field": "day"}),
         Drawn(id, node) => json!({"shot_id": id, "item": node}),
+        Master(id, node) => json!({"master_id": id, "item": node}),
+        Floor(id, node) => json!({"floor_id": id, "item": node}),
     };
     v["text"] = text.into();
     v

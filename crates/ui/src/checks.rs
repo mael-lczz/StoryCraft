@@ -115,16 +115,16 @@ impl StoryApp {
 
     pub fn go_to_issue(&mut self, i: &Issue) {
         (self.grid, self.schedule) = (false, false);
+        self.leave_board();
         if let Some(id) = i.shot {
             self.activate(Some(id));
             self.reveal_shot(id);
-            self.show_panels = true;
             if i.check != Check::EmptyFrame {
-                self.tab = Tab::Shot;
+                self.focus_tab(Tab::Shot);
             }
         } else {
             self.goto_page(0);
-            self.tab = Tab::Page;
+            self.focus_tab(Tab::Page);
         }
         if let Some(s) = i.slot.clone().filter(|_| i.check != Check::Overflow) {
             self.start_field(s, None);

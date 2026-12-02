@@ -284,6 +284,8 @@ fn outils_en_anglais() {
         let mut s = server();
         i18n::set_ui(Lang::EN);
         let text = tools::definitions().to_string() + &send(&mut s, "initialize", json!({})).to_string();
+        // « floor plan » est de l'anglais.
+        let text = text.replace("loor plan", "").replace("loor_plan", "");
         let fr: Vec<&str> = text.split(|c: char| !c.is_alphabetic()).filter(|w| ["plan", "plans", "champ", "champs", "fichier", "défaut", "pour", "dans", "avec", "objet"].contains(w)).collect();
         assert!(fr.is_empty(), "{fr:?}");
         assert!(text.contains("Draw") && text.contains("Characters"));
@@ -416,4 +418,65 @@ fn nouveautes_v04() {
     assert_eq!(storycraft_core::store::load(&f).unwrap().1.1.revisions.len(), 1);
     call(&mut s, "set_schedule", json!({"days": []}));
     assert_eq!(call(&mut s, "get_project", json!({}))["schedule"]["days"], json!([]));
+}
+
+#[test]
+fn nouveautes_v05() {
+    let mut s = server();
+    let d = dir("v05");
+    let r = call(&mut s, "new_project", json!({"title": "Gabarits", "shots": [{"sequence": "Cuisine"}, {"sequence": "Cuisine"}, {}]}));
+    let ids: Vec<u64> = r["shots"].as_array().unwrap().iter().map(|x| x["shot_id"].as_u64().unwrap()).collect();
+    // Un décor dessiné une fois, partagé par deux plans.
+    let m = call(&mut s, "add_master", json!({"name": "Décor"}))["master_id"].as_u64().unwrap();
+    call(&mut s, "draw", json!({"shot_id": m, "items": [{"type": "rect", "x": 0, "y": 600, "w": 1600, "h": 100, "fill": "#cccccc"}]}));
+    call(&mut s, "apply_master", json!({"master_id": m, "shot_ids": [ids[0], ids[1]], "scale": 1.5, "flip": true}));
+    let p = call(&mut s, "get_project", json!({}));
+    assert_eq!(p["masters"][0]["shot_ids"], json!([ids[0], ids[1]]));
+    assert_eq!((p["shots"][1]["masters"][0]["scale"].as_f64(), p["shots"][1]["masters"][0]["flip"].as_bool()), (Some(1.5), Some(true)));
+    assert!(p["shots"][2].get("masters").is_none());
+    // Le gabarit se lit et se voit comme un plan.
+    assert_eq!(call(&mut s, "get_shot", json!({"shot_id": m}))["items"].as_array().unwrap().len(), 1);
+    assert!(call(&mut s, "render", json!({"shot_id": m})).is_string());
+    // Un personnage à partir d'objets d'un plan, basé sur le décor.
+    let r = call(&mut s, "draw", json!({"shot_id": ids[2], "items": [{"type": "ellipse", "x": 700, "y": 300, "w": 100, "h": 100}]}));
+    let item = r["items"][0]["id"].as_u64().unwrap();
+    let c = call(&mut s, "add_master", json!({"name": "Paul", "from_shot_id": ids[2], "item_ids": [item], "base_id": m}))["master_id"].as_u64().unwrap();
+    assert_eq!(call(&mut s, "get_shot", json!({"shot_id": ids[2]}))["items"], json!([]));
+    assert!(try_call(&mut s, "update_master", json!({"master_id": m, "base_id": c})).is_err(), "boucle");
+    call(&mut s, "update_master", json!({"master_id": c, "name": "Paul de face"}));
+    // Supprimer le décor en laissant ses objets : le plan 3 garde son apparence.
+    let before = call(&mut s, "render", json!({"shot_id": ids[2]}));
+    call(&mut s, "update_master", json!({"master_id": m, "delete": "detach"}));
+    assert_eq!(call(&mut s, "render", json!({"shot_id": ids[2]})), before);
+    assert_eq!(call(&mut s, "get_project", json!({}))["masters"].as_array().unwrap().len(), 1);
+    call(&mut s, "apply_master", json!({"master_id": c, "shot_ids": [ids[2]], "detach": true}));
+    assert_eq!(call(&mut s, "get_shot", json!({"shot_id": ids[2]}))["items"].as_array().unwrap().len(), 2);
+    // Plan au sol de la séquence : caméras liées et axe des 180°.
+    let f = call(&mut s, "floor_plan", json!({"sequence": "Cuisine"}))["floor_id"].as_u64().unwrap();
+    let r = call(&mut s, "draw", json!({"shot_id": f, "items": [
+        {"type": "preset", "preset": "Personnage vu de dessus", "x": 500, "y": 600},
+        {"type": "preset", "preset": "Personnage vu de dessus", "x": 1100, "y": 600},
+        {"type": "preset", "preset": "Caméra vue de dessus, focale normale", "x": 800, "y": 1000},
+        {"type": "preset", "preset": "Caméra vue de dessus, grand angle", "x": 800, "y": 200},
+    ]}));
+    let it: Vec<u64> = r["items"].as_array().unwrap().iter().map(|x| x["id"].as_u64().unwrap()).collect();
+    let r = call(&mut s, "floor_plan", json!({"sequence": "cuisine", "cameras": [{"item_id": it[2], "shot_id": ids[0]}, {"item_id": it[3], "shot_id": ids[1]}], "axis": [it[0], it[1]]}));
+    assert_eq!(r["floor_id"].as_u64(), Some(f));
+    assert_eq!(r["cameras_across_axis"], json!([it[3]]));
+    assert!(try_call(&mut s, "floor_plan", json!({"sequence": "Inconnue"})).is_err());
+    assert!(try_call(&mut s, "floor_plan", json!({"axis": [it[0]]})).is_err());
+    // Grille de perspective : jamais dans les exports.
+    call(&mut s, "set_perspective", json!({"shot_ids": [ids[0], ids[1]], "points": [[-300, 380], [1900, 380]], "density": 30}));
+    let p = call(&mut s, "get_project", json!({}));
+    assert_eq!(p["shots"][0]["perspective"]["points"], json!([[-300.0, 380.0], [1900.0, 380.0]]));
+    assert!(try_call(&mut s, "set_perspective", json!({"shot_ids": [ids[0]], "points": [[0, 0], [1, 1], [2, 2], [3, 3]]})).is_err());
+    call(&mut s, "set_perspective", json!({"shot_ids": [ids[1]], "points": []}));
+    assert!(call(&mut s, "get_project", json!({}))["shots"][1].get("perspective").is_none());
+    // Le PDF avec le plan au sol a une page de plus.
+    let (a, b) = (d.join("a.pdf"), d.join("b.pdf"));
+    call(&mut s, "export_pdf", json!({"path": a}));
+    call(&mut s, "export_pdf", json!({"path": b, "floor_plans": true}));
+    // Deux pages de plans, plus le plan au sol devant la séquence.
+    let count = |p: &std::path::Path| String::from_utf8_lossy(&std::fs::read(p).unwrap()).contains("/Count 3");
+    assert!(!count(&a) && count(&b));
 }

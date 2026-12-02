@@ -6,7 +6,7 @@ StoryCraft is a native desktop app written in Rust (egui). It targets macOS firs
 
 *[Lire en français](README.fr.md)*
 
-Version 0.4.0. Independent project following the conventions of the ArtCraft suite, not affiliated with ArtCraft.
+Version 0.5.0. Independent project following the conventions of the ArtCraft suite, not affiliated with ArtCraft.
 
 ---
 
@@ -41,7 +41,10 @@ Version 0.4.0. Independent project following the conventions of the ArtCraft sui
 - Opacity per object; eyedropper; color palette per project.
 - Composition guides (thirds, safe areas, 9:16 included) and ghost of the previous shot: on screen only, never exported.
 - Image import, with cropping inside the frame; several images at once, one per shot; paste images, text and files from the clipboard.
-- 113 presets to drag into frames: characters, arrows, frames and scenery. They stay editable, and any selection can become a preset of your own.
+- 130 presets to drag into frames: characters, arrows, frames, scenery, and top-view items for floor plans. They stay editable, and any selection can become a preset of your own.
+- Masters, as in InDesign: objects drawn once (a set, a character) and shared by several shots. Change the master and every shot that uses it follows. A shot can take several masters, each placed, scaled and flipped on its own (wide shot or close-up). ⇧⌘+click releases a master object in one shot only; "Restore" links it again; "Detach from Master" turns everything into ordinary objects. A master can be based on another one (loops are refused).
+- Floor plan per sequence (one for the whole project otherwise), drawn with the same tools: cameras with their field of view, oriented characters, movements, walls, doors, windows, furniture, lights. A camera linked to a shot shows its number, which follows the numbering; clicking it goes to the shot. The 180° line between two characters flags, on screen, the cameras that cross it. Printed in the PDF, as an option, before the shots of the sequence.
+- Perspective grid per shot: one, two or three vanishing points, which can sit outside the frame. Pen, line, rectangle and moves snap to the vanishing lines (Cmd suspends it). Copy the grid to other shots or to the whole sequence; density and opacity are adjustable. Never exported.
 - Personal presets in folders, kept in a folder you can open in the Finder. Import SVG, AI and PDF (as editable paths when possible), PNG, JPG and other images; share them as a single `.storypresets` file.
 
 ### Files
@@ -50,6 +53,11 @@ Version 0.4.0. Independent project following the conventions of the ArtCraft sui
 - Presentation PDF: cover, logo, technical fields hidden.
 - DaVinci Resolve timeline (FCPXML or EDL): one image per shot at its duration, sequences as markers.
 - PNG or JPG export of the shots. CSV shot list, exported and imported.
+
+### Workspace
+- Panels (Properties, Shot, Page, Fields, Presets, Layers, Masters and the shot list) can be moved, grouped as tabs, stacked, resized, collapsed and closed; the Window menu reopens them.
+- Floating panels, as in Illustrator or Photoshop, kept inside the app window. Dragging one to an edge or onto another panel docks it again, with a preview of where it will land.
+- Workspaces: save, rename, delete, reset, choose from the Window menu or with a shortcut (⌥⌘1 to ⌥⌘4 for the built-in ones). Built in: Default, Drawing, Breakdown, Shooting. The layout is kept from one launch to the next.
 
 ### Settings
 - Dark or light theme, accent color of your choice, default folders, presets, customizable keyboard shortcuts, interface language.
@@ -92,7 +100,7 @@ cargo test --workspace
 cargo run --release -p storycraft-core --example export_matrice -- output
 ```
 
-The second command exports about 105 PDFs (every page format, portrait, landscape, every ratio, 1 to 9 frames) with their previews. `packaging/verif/pdfcheck.swift` compares them with the macOS PDF engine.
+The second command exports about 110 PDFs (every page format, portrait, landscape, every ratio, 1 to 9 frames, masters and floor plans) with their previews. `packaging/verif/pdfcheck.swift` compares them with the macOS PDF engine.
 
 ## Getting started
 
@@ -110,6 +118,10 @@ The second command exports about 105 PDFs (every page format, portrait, landscap
 - **Find and replace**: ⌘F.
 - **Settings**: ⌘, or the gear: theme and accent color, languages, saving, presets, shortcuts, defaults, AI agents.
 - **Images**: toolbar icon, or drag a file from the Finder onto a frame.
+- **Panels and workspaces**: drag a tab to move it, group it or float it; right-click a tab to close it or float it; ▼ collapses a stack. "Window" reopens panels and holds the workspaces.
+- **Masters**: the "Masters" panel. "From selection" turns selected objects into a master applied to the shot. Drag a master onto a shot (onto the selection, or onto a sequence header for the whole sequence); double-click it to draw in it, "Done" to go back to the pages. Placement per shot (position, size, flip) is in the "Shot" tab.
+- **Floor plan**: the plan icon at the bottom right, or ⌥⌘B, opens the floor plan of the active shot's sequence (right-click it for the others). Use the "Top view" presets. With a camera selected, "Properties" links it to a shot; with two characters selected, it sets the 180° line. In the PDF export, tick "Floor plans before their sequence".
+- **Perspective grid**: "Shot" tab, 1, 2 or 3 points; drag the vanishing points on the page. ⌥⌘R shows or hides the grids.
 
 ## AI agents (MCP)
 
@@ -143,7 +155,8 @@ For any other agent, "Copy configuration" on that page gives the text to paste i
 | Import | `import_csv`, `import_images`, `import_shots` |
 | Layout and fields | `list_templates`, `set_layout`, `set_fields` |
 | Shots | `get_shot`, `add_shots`, `update_shots`, `move_shot`, `duplicate_shot`, `delete_shots`, `set_sequences`, `set_schedule`, `find_replace` |
-| Drawing | `list_presets`, `draw`, `update_items`, `delete_items` |
+| Drawing | `list_presets`, `draw`, `update_items`, `delete_items` (in a shot, a master or a floor plan) |
+| Masters, floor plans, perspective | `add_master`, `update_master`, `apply_master`, `floor_plan`, `set_perspective` |
 | Checking | `render` (PNG of a shot or a page), `check_project`, `get_changes`, `undo` |
 
 ### Safety
@@ -172,13 +185,13 @@ For any other agent, "Copy configuration" on that page gives the text to paste i
 | What | Where |
 |---|---|
 | `.storycraft` project | zip: `project.json` + `images/` + `past/` (version history and revisions) |
-| Settings, templates, personal presets (folder of your choice), recovery | `~/Library/Application Support/StoryCraft` (macOS), `%APPDATA%\StoryCraft` (Windows), `~/.local/share/StoryCraft` (Linux) |
+| Settings, panel layout and workspaces (`layout.json`), templates, personal presets (folder of your choice), recovery | `~/Library/Application Support/StoryCraft` (macOS), `%APPDATA%\StoryCraft` (Windows), `~/.local/share/StoryCraft` (Linux) |
 
 Autosave writes to the project file four seconds after the last change (the delay can be changed, and autosave turned off, in the settings). A project that was never saved is copied to `recuperation` and offered at the next launch.
 
 A version of the project is kept when you save, then every ten minutes of work ("File › Version History…"). The history and the revisions are in the project file: they follow it when it is moved or sent. "File › Copy to Send, Without History…" saves a copy without them. The history that version 0.3 kept on the computer moves into the file the first time you save.
 
-A project opened in version 0.4 is saved in a new format that earlier versions cannot read. Projects from versions 0.1, 0.2 and 0.3 open as they are.
+A project opened in version 0.5 is saved in a new format (masters, floor plans, perspective grids) that earlier versions cannot read. Projects from versions 0.1 to 0.4 open as they are. A project from a newer version is not opened: the app says so and offers to look for the update.
 
 Imported images larger than 4096 px are reduced, and some formats are converted: keep your originals.
 

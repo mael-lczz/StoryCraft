@@ -65,7 +65,7 @@ pub fn issues(p: &Project, assets: &Assets, off: impl Fn(Check) -> bool) -> Vec<
         let shot = |i: usize, slot: Option<Slot>, text: String| Issue { check: c, shot: Some(p.shots[i].id), slot, text };
         match c {
             Check::EmptyFrame => {
-                let seen = |s: &Shot| s.items.iter().any(|n| n.visible && n.opacity > 0.0);
+                let seen = |s: &Shot| p.drawn(s).iter().any(|n| n.visible && n.opacity > 0.0);
                 out.extend((0..p.shots.len()).filter(|i| !seen(&p.shots[*i])).map(|i| shot(i, None, name(i))));
             }
             Check::NoDuration | Check::BadDuration => {

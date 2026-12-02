@@ -153,6 +153,14 @@ pub enum Drag {
     CropPan { start: kurbo::Point, orig: Vec<Node> },
 }
 
+/// Gabarit ou plan au sol ouvert à la place des pages.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Editing {
+    pub board: u64,
+    /// Plan actif avant, à retrouver en sortant.
+    pub back: Option<u64>,
+}
+
 /// Tracé en cours à la plume.
 #[derive(Clone)]
 pub struct PenState {
@@ -174,6 +182,8 @@ pub enum Payload {
     Shots(Vec<u64>),
     Field(usize),
     Layer(NodeId),
+    /// Gabarit à appliquer.
+    Master(u64),
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -211,6 +221,10 @@ pub enum Dialog {
     Export(ExportArgs),
     Confirm { title: String, text: String, ok: &'static str, what: ConfirmWhat },
     NewProject(Box<crate::newdoc::NewDoc>),
+    /// Gabarit utilisé à supprimer : que deviennent ses objets ?
+    DeleteMaster(u64),
+    /// Fichier d'une version plus récente : message, et proposition de mise à jour.
+    Newer(String),
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -224,6 +238,12 @@ pub enum NameWhat {
     NewFolder,
     RenameFolder,
     RenamePreset,
+    /// Nouveau gabarit : vide, ou à partir des objets sélectionnés.
+    NewMaster(bool),
+    RenameMaster(u64),
+    /// Espace de travail à enregistrer, ou à renommer.
+    Workspace,
+    RenameWorkspace(usize),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]

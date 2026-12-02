@@ -5,7 +5,7 @@ use crate::commands::Cmd;
 use crate::state::*;
 use crate::theme;
 use crate::widgets::*;
-use egui::{Align, Align2, Color32, CursorIcon, Frame, Layout, Margin, Modifiers, Panel, RichText, ScrollArea, Sense, Stroke, Ui, pos2, vec2};
+use egui::{Align, Align2, Color32, CursorIcon, Layout, Modifiers, RichText, ScrollArea, Sense, Stroke, Ui, pos2, vec2};
 use kurbo::Affine;
 use storycraft_core::page::Slot;
 use storycraft_core::*;
@@ -164,8 +164,9 @@ impl StoryApp {
 
     // --- Liste -----------------------------------------------------------------------------------
 
-    pub fn shots_panel(&mut self, ui: &mut Ui) {
-        Panel::left("shots").default_size(172.0).size_range(130.0..=280.0).resizable(true).frame(Frame::new().fill(theme::panel()).inner_margin(Margin::symmetric(8, 8))).show(ui, |ui| {
+    /// Liste des plans, avec séquences.
+    pub fn shots_list(&mut self, ui: &mut Ui) {
+        {
             let ctx = ui.ctx().clone();
             ui.horizontal(|ui| {
                 let n = self.selected_shots().len();
@@ -195,7 +196,7 @@ impl StoryApp {
                     i += 1;
                 }
             });
-        });
+        }
     }
 
     /// En-tête de séquence : nom, durée ; se glisse pour déplacer tous ses plans.
@@ -247,6 +248,16 @@ impl StoryApp {
         if resp.drag_started() {
             resp.dnd_set_drag_payload(Payload::Shots(members.clone()));
         }
+        // Un gabarit lâché sur l'en-tête s'applique à toute la séquence.
+        if let Some(h) = resp.dnd_hover_payload::<Payload>()
+            && let Payload::Master(m) = &*h
+        {
+            ui.painter().rect_stroke(r, 5.0, Stroke::new(2.0, theme::accent()), egui::StrokeKind::Inside);
+            if resp.dnd_release_payload::<Payload>().is_some() {
+                let m = *m;
+                self.apply_master_to(m, &members);
+            }
+        }
         if resp.dragged() {
             ui.ctx().set_cursor_icon(CursorIcon::Grabbing);
         }
@@ -257,6 +268,10 @@ impl StoryApp {
             }
             if ui.button(tr("Durée visée…")).clicked() {
                 self.dialogs.push(Dialog::Name { title: tr("Durée visée de la séquence"), text: seq.target.clone(), what: NameWhat::Target(seq.id), focus: true });
+                ui.close();
+            }
+            if ui.button(tr("Plan au sol")).clicked() {
+                self.open_floor_of(Some(seq.id));
                 ui.close();
             }
             if ui.button(tr("Sélectionner ses plans")).clicked() {
@@ -301,7 +316,8 @@ impl StoryApp {
             let key = if grid { format!("grid-{}", shot.id) } else { format!("shot-{}", shot.id) };
             let change = self.change_of(shot.id);
             let voice = self.voice_of(shot.id).and_then(|v| v.over());
-            let tex = self.thumb(ui.ctx(), key, &shot.items, m, tw as f64, th as f64);
+            let drawn = self.project.drawn(&shot).into_owned();
+            let tex = self.thumb(ui.ctx(), key, &drawn, m, tw as f64, th as f64);
             ui.painter().image(tex, f, egui::Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)), Color32::WHITE);
             ui.painter().rect_stroke(f, 2.0, Stroke::new(1.0, if active || picked { theme::accent() } else { theme::border() }), egui::StrokeKind::Outside);
             if let Some(k) = change {
@@ -367,6 +383,16 @@ impl StoryApp {
                     Tile::Day(day) => self.drop_in_day(ids, day, Some((shot.id, after))),
                     _ => self.drop_shots(ids, i + after as usize, Some(shot.seq)),
                 }
+            }
+        }
+        // Un gabarit lâché sur la vignette s'applique au plan (ou à toute la sélection).
+        if let Some(h) = resp.dnd_hover_payload::<Payload>()
+            && let Payload::Master(m) = &*h
+        {
+            ui.painter().rect_stroke(r, 6.0, Stroke::new(2.5, theme::accent()), egui::StrokeKind::Inside);
+            if resp.dnd_release_payload::<Payload>().is_some() {
+                let m = *m;
+                self.drop_master(m, shot.id);
             }
         }
         if resp.secondary_clicked() && !picked {
@@ -515,6 +541,10 @@ impl StoryApp {
         }
         divider(ui);
         self.shooting_fields(ui, &ids);
+        divider(ui);
+        self.shot_masters(ui, &shot);
+        divider(ui);
+        self.persp_section(ui, &shot);
     }
 
     fn sequence_field(&mut self, ui: &mut Ui, ids: &[u64]) {

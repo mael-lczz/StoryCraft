@@ -96,7 +96,7 @@ impl StoryApp {
 
     /// Ce qu'un envoi ajoute aux pages, et les pages qui les suivent.
     pub fn send_extras(&mut self, s: &Send, when: u64) -> (revision::Extras, Vec<scene::Scene>) {
-        let mut x = revision::Extras::default();
+        let mut x = revision::Extras { floors: self.settings.print_floors, ..Default::default() };
         let mut tail = Vec::new();
         if s.label {
             x.label = Some(revision::stamp(&s.name, when, self.project.lang));
@@ -254,7 +254,8 @@ impl StoryApp {
                             ui.painter().rect_filled(f, 2.0, Color32::WHITE);
                             let m = Affine::scale(f.width() as f64 / FRAME_W);
                             let a = if k == 0 { &assets } else { &self.assets.clone() };
-                            let tex = self.thumb_with(ui.ctx(), format!("diff-{k}"), &s.items, m, f.width() as f64, th as f64, a);
+                            let drawn = p.drawn(s).into_owned();
+                            let tex = self.thumb_with(ui.ctx(), format!("diff-{k}"), &drawn, m, f.width() as f64, th as f64, a);
                             ui.painter().image(tex, f, egui::Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)), Color32::WHITE);
                             ui.painter().rect_stroke(f, 2.0, Stroke::new(1.0, theme::border()), egui::StrokeKind::Outside);
                         }
@@ -266,7 +267,7 @@ impl StoryApp {
         ui.add_space(4.0);
         // Champs qui diffèrent, l'un à côté de l'autre.
         let parts = match (&before, &after) {
-            (Some(a), Some(b)) => revision::parts(a, b),
+            (Some(a), Some(b)) => revision::parts(&old, a, &self.project, b),
             _ => Vec::new(),
         };
         for part in &parts {
@@ -356,8 +357,18 @@ impl StoryApp {
     pub fn restore_shot(&mut self, id: u64, shot: u64) {
         let Some(old) = self.old_project(id) else { return };
         let Some(was) = old.shot(shot).cloned() else { return };
-        self.mutate("", |p| match p.shot_mut(shot) {
-            Some(s) => (s.num, s.duree, s.values, s.items) = (was.num, was.duree, was.values, was.items),
+        // Ses gabarits reviennent s'ils sont restés tels quels ; sinon, le dessin d'alors revient en objets ordinaires.
+        let uses: Vec<u64> = was.masters.iter().map(|u| u.master).collect();
+        let kept = |p: &Project| uses.iter().all(|u| p.master_chain(*u).iter().map(|m| (m.id, &m.items)).eq(old.master_chain(*u).iter().map(|m| (m.id, &m.items))));
+        let mut was = was;
+        self.mutate("", |p| {
+            if !kept(p) {
+                let mut items = old.drawn(&was).into_owned();
+                p.refresh_ids(&mut items);
+                (was.items, was.masters) = (items, Vec::new());
+            }
+            match p.shot_mut(shot) {
+            Some(s) => (s.num, s.duree, s.values, s.items, s.masters) = (was.num, was.duree, was.values, was.items, was.masters),
             None => {
                 // Après le plus proche des plans qui le précédaient.
                 let i = old.shot_index(shot).unwrap_or(0);
@@ -365,6 +376,7 @@ impl StoryApp {
                 let at = prev.map_or(0, |k| k + 1);
                 let seq = prev.map(|k| p.shots[k].seq).filter(|q| *q == was.seq || p.shots.get(at).is_some_and(|n| n.seq == *q)).flatten();
                 p.shots.insert(at, Shot { seq, ..was });
+            }
             }
         });
         self.toast(tr("Plan repris. Annuler revient en arrière."));

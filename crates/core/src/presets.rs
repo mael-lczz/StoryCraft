@@ -9,7 +9,7 @@ use crate::tf;
 use std::sync::OnceLock;
 use unicode_normalization::{UnicodeNormalization, char::is_combining_mark};
 
-pub const CATEGORIES: [&str; 4] = ["Personnages", "Flèches", "Cadres", "Décor"];
+pub const CATEGORIES: [&str; 5] = ["Personnages", "Flèches", "Cadres", "Décor", "Vue de dessus"];
 
 /// Un preset prêt à déposer, en français (`label` et `nodes_in` traduisent). `nodes` contient une seule racine centrée sur (0, 0), en unités de case (1600 de large).
 #[derive(Clone, Debug)]
@@ -85,6 +85,7 @@ pub fn library() -> &'static [Preset] {
         arrows(&mut v);
         frames(&mut v);
         props(&mut v);
+        top_view(&mut v);
         v
     })
 }
@@ -900,6 +901,114 @@ fn props(out: &mut Vec<Preset>) {
     ]);
 }
 
+// --- Vue de dessus (plan au sol) ------------------------------------------------------------------
+
+/// Points d'un arc de cercle, de `a0` à `a1` (radians).
+fn arc(c: (f64, f64), r: f64, a0: f64, a1: f64, n: usize) -> Vec<(f64, f64)> {
+    (0..=n).map(|i| a0 + (a1 - a0) * i as f64 / n as f64).map(|a| (c.0 + r * a.cos(), c.1 + r * a.sin())).collect()
+}
+
+fn poly(pts: &[(f64, f64)], close: bool) -> String {
+    let mut d: String = pts.iter().enumerate().map(|(i, p)| format!("{} {:.2},{:.2} ", if i == 0 { "M" } else { "L" }, p.0, p.1)).collect();
+    if close {
+        d.push('Z');
+    }
+    d
+}
+
+/// Champ de la caméra : un secteur clair et ses bords en tirets, vers la droite.
+fn cone(name: &str, apex: (f64, f64), half: f64, len: f64, color: Rgba) -> Node {
+    let mut pts = vec![apex];
+    pts.extend(arc(apex, len, -half, half, 12));
+    let mut n = Node::path(name, svg(&poly(&pts, true)), Style { stroke: Some(color), fill: Some(Rgba([color.0[0], color.0[1], color.0[2], 38])), width: 4.0, dash: Some([16.0, 11.0]), ..Style::default() });
+    // Ses couleurs ne suivent pas celles du groupe.
+    n.roles = Some(Roles::default());
+    n
+}
+
+fn top_view(out: &mut Vec<Preset>) {
+    let cat = CATEGORIES[4];
+    let blue = Rgba::rgb(0x25, 0x63, 0xeb);
+    let mut p = |name: &str, syn: &str, v: Vec<Node>| add(out, cat, name, &format!("{syn} vue de dessus plan au sol plongee zenithal"), None, Node::group("", v));
+    let body = || {
+        vec![
+            block("Boîtier", -70.0, -34.0, 18.0, 34.0, 8.0),
+            shape("Objectif", "M 18,-18 L 52,-26 L 52,26 L 18,18 Z"),
+            oval("Bobine", -46.0, -50.0, 20.0, 16.0),
+        ]
+    };
+    for (name, syn, deg) in [
+        ("Caméra vue de dessus, grand angle", "camera champ large courte focale", 38.0_f64),
+        ("Caméra vue de dessus, focale normale", "camera champ moyen 50 mm", 22.0),
+        ("Caméra vue de dessus, téléobjectif", "camera champ serre longue focale", 9.0),
+    ] {
+        let mut v = vec![cone("Champ", (52.0, 0.0), deg.to_radians(), 420.0, blue)];
+        v.extend(body());
+        p(name, syn, v);
+    }
+    p("Personnage vu de dessus", "personne acteur comedien orientation regard epaules", vec![
+        oval("Épaules", 0.0, 0.0, 24.0, 50.0),
+        oval("Tête", 4.0, 0.0, 21.0, 21.0),
+        solid("Nez", "M 24,-7 L 38,0 L 24,7 Z"),
+    ]);
+    p("Travelling", "rails dolly chariot deplacement camera mouvement", vec![
+        thin("Rail", "M -220,-22 L 220,-22 M -220,22 L 220,22", 6.0),
+        thin("Traverses", "M -200,-30 L -200,30 M -140,-30 L -140,30 M -80,-30 L -80,30 M -20,-30 L -20,30 M 40,-30 L 40,30 M 100,-30 L 100,30 M 160,-30 L 160,30 M 210,-30 L 210,30", 5.0),
+        block("Chariot", -150.0, -44.0, -70.0, 44.0, 8.0),
+        Node::path("Sens", svg("M -40,-70 L 130,-70"), Style { head_end: true, ..styled(None, 6.0) }),
+    ]);
+    p("Mur", "cloison paroi piece", vec![solid("Mur", "M -220,-10 L 220,-10 L 220,10 L -220,10 Z")]);
+    p("Angle de murs", "coin cloison paroi piece", vec![solid("Murs", "M -200,-200 L 200,-200 L 200,-180 L -180,-180 L -180,200 L -200,200 Z")]);
+    let mut swing = arc((-60.0, 10.0), 120.0, -std::f64::consts::FRAC_PI_2, 0.0, 10);
+    swing.insert(0, (-60.0, 10.0));
+    p("Porte vue de dessus", "entree ouverture battant passage", vec![
+        solid("Mur gauche", "M -200,0 L -60,0 L -60,20 L -200,20 Z"),
+        solid("Mur droit", "M 60,0 L 200,0 L 200,20 L 60,20 Z"),
+        Node::path("Ouverture", svg(&poly(&swing[1..], false)), Style { dash: Some([10.0, 8.0]), ..styled(None, 3.0) }),
+        block("Battant", -66.0, -110.0, -56.0, 10.0, 0.0),
+    ]);
+    p("Fenêtre vue de dessus", "vitre baie ouverture lumiere", vec![
+        solid("Mur gauche", "M -200,-10 L -100,-10 L -100,10 L -200,10 Z"),
+        solid("Mur droit", "M 100,-10 L 200,-10 L 200,10 L 100,10 Z"),
+        block("Châssis", -100.0, -10.0, 100.0, 10.0, 0.0),
+        thin("Vitre", "M -100,0 L 100,0", 3.0),
+    ]);
+    p("Table vue de dessus", "bureau meuble repas", vec![block("Plateau", -120.0, -70.0, 120.0, 70.0, 10.0)]);
+    p("Table ronde vue de dessus", "guéridon meuble repas", vec![oval("Plateau", 0.0, 0.0, 80.0, 80.0)]);
+    p("Chaise vue de dessus", "siege assise meuble", vec![block("Assise", -32.0, -32.0, 32.0, 32.0, 8.0), block("Dossier", -40.0, -40.0, -26.0, 40.0, 6.0)]);
+    p("Canapé vu de dessus", "sofa divan banquette salon meuble", vec![
+        block("Assise", -130.0, -40.0, 130.0, 50.0, 10.0),
+        block("Dossier", -150.0, -60.0, 150.0, -34.0, 10.0),
+        block("Accoudoir gauche", -150.0, -60.0, -122.0, 50.0, 10.0),
+        block("Accoudoir droit", 122.0, -60.0, 150.0, 50.0, 10.0),
+        thin("Couture", "M 0,-34 L 0,50", 4.0),
+    ]);
+    p("Lit vu de dessus", "chambre matelas couchage meuble", vec![
+        block("Matelas", -100.0, -140.0, 100.0, 140.0, 10.0),
+        block("Oreiller gauche", -86.0, -128.0, -8.0, -86.0, 14.0),
+        block("Oreiller droit", 8.0, -128.0, 86.0, -86.0, 14.0),
+        thin("Couverture", "M -100,-60 L 100,-60", 5.0),
+    ]);
+    let warm = Rgba::rgb(0xf0, 0x8c, 0x00);
+    p("Projecteur vu de dessus", "lumiere eclairage spot faisceau source", vec![
+        cone("Faisceau", (30.0, 0.0), 0.42, 300.0, warm),
+        block("Corps", -40.0, -26.0, 30.0, 26.0, 6.0),
+        thin("Pied", "M -40,0 L -70,0", 6.0),
+    ]);
+    p("Lampe vue de dessus", "lumiere eclairage source ampoule", vec![
+        oval("Abat-jour", 0.0, 0.0, 44.0, 44.0),
+        thin("Rayons", "M 0,-56 L 0,-80 M 0,56 L 0,80 M -56,0 L -80,0 M 56,0 L 80,0 M 40,40 L 56,56 M -40,40 L -56,56 M 40,-40 L 56,-56 M -40,-40 L -56,-56", 5.0),
+        dot("Ampoule", 0.0, 0.0, 10.0, 10.0),
+    ]);
+    let walk = Node::path("Trajet", svg("M -200,40 C -100,-60 60,80 200,-20"), Style { dash: Some([22.0, 14.0]), head_end: true, ..styled(None, 7.0) });
+    add(out, cat, "Déplacement de personnage", "trajet marche chemin mouvement acteur fleche vue de dessus plan au sol plongee zenithal", None, walk);
+}
+
+/// La caméra vue de dessus, telle que le plan au sol la reconnaît.
+pub fn is_camera(name: &str) -> bool {
+    name.starts_with("Caméra vue de dessus")
+}
+
 /// Contour festonné de `n` bosses autour d'une ellipse.
 fn cloud(x: f64, y: f64, rx: f64, ry: f64, n: usize) -> String {
     let at = |i: usize| {
@@ -975,7 +1084,7 @@ mod tests {
 
     #[test]
     fn nombre_par_categorie() {
-        assert_eq!(CATEGORIES.map(count), [30, 60, 7, 16]);
+        assert_eq!(CATEGORIES.map(count), [30, 60, 7, 16, 17]);
         assert!(library().iter().all(|p| CATEGORIES.contains(&p.category)));
     }
 
@@ -1033,7 +1142,7 @@ mod tests {
         assert_eq!(search("flèche BLEU", Some("Décor")).len(), 0);
         assert_eq!(search("", Some("Cadres")).len(), 7);
         assert_eq!(names("rotation horaire rouge").len(), 1);
-        assert_eq!(names("canape"), ["Canapé"]);
+        assert_eq!(names("canape"), ["Canapé", "Canapé vu de dessus"]);
         assert!(names("zzz").is_empty());
     }
 

@@ -27,12 +27,24 @@ pub enum HandleHit {
 impl StoryApp {
     // --- Repères -----------------------------------------------------------------------------------
 
+    /// Pages affichées : celles du projet, ou la page d'édition d'un gabarit ou d'un plan au sol.
+    pub fn view_pages(&self) -> usize {
+        if self.editing.is_some() { 1 } else { self.project.page_count() }
+    }
+    /// Plan (ou surface éditée) de la case `k` de la page `pg`.
+    fn cell_shot(&self, pg: usize, k: usize) -> Option<u64> {
+        match &self.editing {
+            Some(e) => (pg == 0 && k == 0).then_some(e.board),
+            None => self.project.shots.get(pg * self.project.setup.per_page.max(1) as usize + k).map(|s| s.id),
+        }
+    }
+
     fn page_origin(&self, i: usize) -> Pos2 {
-        let h = self.layout.page_h as f32 + PAGE_GAP;
-        self.canvas_rect.center_top() + self.pan + vec2(-(self.layout.page_w as f32) * 0.5, i as f32 * h + PAGE_GAP) * self.zoom
+        let h = self.view.page_h as f32 + PAGE_GAP;
+        self.canvas_rect.center_top() + self.pan + vec2(-(self.view.page_w as f32) * 0.5, i as f32 * h + PAGE_GAP) * self.zoom
     }
     fn page_rect(&self, i: usize) -> egui::Rect {
-        egui::Rect::from_min_size(self.page_origin(i), vec2(self.layout.page_w as f32, self.layout.page_h as f32) * self.zoom)
+        egui::Rect::from_min_size(self.page_origin(i), vec2(self.view.page_w as f32, self.view.page_h as f32) * self.zoom)
     }
     fn to_screen(&self, i: usize, p: Point) -> Pos2 {
         self.page_origin(i) + vec2(p.x as f32, p.y as f32) * self.zoom
@@ -41,20 +53,23 @@ impl StoryApp {
         egui::Rect::from_min_max(self.to_screen(i, r.origin()), self.to_screen(i, Point::new(r.x1, r.y1)))
     }
     fn to_page(&self, pos: Pos2) -> Option<(usize, Point)> {
-        (0..self.project.page_count()).find(|i| self.page_rect(*i).contains(pos)).map(|i| {
+        (0..self.view_pages()).find(|i| self.page_rect(*i).contains(pos)).map(|i| {
             let d = (pos - self.page_origin(i)) / self.zoom;
             (i, Point::new(d.x as f64, d.y as f64))
         })
     }
     /// Page et cadre d'un plan.
     fn shot_frame(&self, shot: u64) -> Option<(usize, Rect)> {
+        if let Some(e) = &self.editing {
+            return (e.board == shot).then(|| (0, self.view.frame + self.view.cells[0].origin().to_vec2()));
+        }
         let i = self.project.shot_index(shot)?;
         let per = self.project.setup.per_page.max(1) as usize;
-        let cell = self.layout.cells.get(i % per)?;
-        Some((i / per, self.layout.frame + cell.origin().to_vec2()))
+        let cell = self.view.cells.get(i % per)?;
+        Some((i / per, self.view.frame + cell.origin().to_vec2()))
     }
     /// Case (repère dessin) → écran.
-    fn frame_screen(&self, shot: u64) -> Option<Affine> {
+    pub(crate) fn frame_screen(&self, shot: u64) -> Option<Affine> {
         let (pg, f) = self.shot_frame(shot)?;
         let o = self.page_origin(pg);
         Some(Affine::translate((o.x as f64, o.y as f64)) * Affine::scale(self.zoom as f64) * frame_affine(f))
@@ -62,21 +77,23 @@ impl StoryApp {
     /// Plan dont le cadre est sous `pos`, et position dans la case.
     pub fn frame_at(&self, pos: Pos2) -> Option<(u64, Point)> {
         let (pg, p) = self.to_page(pos)?;
-        let per = self.project.setup.per_page.max(1) as usize;
-        for (k, cell) in self.layout.cells.iter().enumerate() {
-            let f = self.layout.frame + cell.origin().to_vec2();
+        for (k, cell) in self.view.cells.iter().enumerate() {
+            let f = self.view.frame + cell.origin().to_vec2();
             if f.contains(p)
-                && let Some(s) = self.project.shots.get(pg * per + k)
+                && let Some(s) = self.cell_shot(pg, k)
             {
-                return Some((s.id, frame_affine(f).inverse() * p));
+                return Some((s, frame_affine(f).inverse() * p));
             }
         }
         None
     }
     fn cell_at(&self, pos: Pos2) -> Option<usize> {
+        if self.editing.is_some() {
+            return None;
+        }
         let (pg, p) = self.to_page(pos)?;
         let per = self.project.setup.per_page.max(1) as usize;
-        let k = self.layout.cells.iter().position(|c| c.contains(p))?;
+        let k = self.view.cells.iter().position(|c| c.contains(p))?;
         let i = pg * per + k;
         (i < self.project.shots.len()).then_some(i)
     }
@@ -106,7 +123,7 @@ impl StoryApp {
 
     fn do_fit(&mut self) {
         let a = self.canvas_rect.size() - vec2(48.0, 48.0);
-        let (w, h) = (self.layout.page_w as f32, self.layout.page_h as f32 + PAGE_GAP);
+        let (w, h) = (self.view.page_w as f32, self.view.page_h as f32 + PAGE_GAP);
         self.zoom = (a.x / w).min(a.y / (h - PAGE_GAP)).clamp(0.1, 8.0);
         self.goto_page(self.current_page);
         self.fit = false;
@@ -114,15 +131,18 @@ impl StoryApp {
     }
 
     pub fn goto_page(&mut self, i: usize) {
-        let i = i.min(self.project.page_count() - 1);
+        let i = i.min(self.view_pages() - 1);
         self.current_page = i;
-        let page_h = self.layout.page_h as f32 * self.zoom;
-        let top = (i as f32 * (self.layout.page_h as f32 + PAGE_GAP) + PAGE_GAP) * self.zoom;
+        let page_h = self.view.page_h as f32 * self.zoom;
+        let top = (i as f32 * (self.view.page_h as f32 + PAGE_GAP) + PAGE_GAP) * self.zoom;
         let free = ((self.canvas_rect.height() - page_h) / 2.0).max(16.0);
         self.pan = vec2(0.0, free - top);
     }
 
     pub fn reveal_shot(&mut self, id: u64) {
+        if self.editing.is_some() {
+            return;
+        }
         self.refresh_layout();
         self.grid_reveal = self.grid.then_some(id);
         if let Some((pg, f)) = self.shot_frame(id) {
@@ -136,12 +156,36 @@ impl StoryApp {
     // --- Affichage -----------------------------------------------------------------------------------
 
     fn cached_page(&mut self, ctx: &egui::Context, i: usize) {
+        if let Some(id) = self.editing() {
+            let hide = self.text_edit.as_ref().map(|t| t.node);
+            let key = (id, self.rev, hide);
+            if self.board_key != Some(key) || !self.pages.contains_key(&i) {
+                let page = self.board_page(id, hide);
+                let old = self.pages.remove(&i);
+                let tex = old.as_ref().and_then(|c| c.tex.clone());
+                let key0 = old.map(|c| c.key).unwrap_or_else(|| PageKey {
+                    setup: self.project.setup.clone(),
+                    title: String::new(),
+                    shots: Vec::new(),
+                    first: 0,
+                    pages: 1,
+                    total: 0.0,
+                    lang: self.project.lang,
+                    heads: Vec::new(),
+                    hide: None,
+                    hide_node: None,
+                });
+                self.pages.insert(i, PageCache { key: key0, page, tex, scale: 0.0 });
+                self.board_key = Some(key);
+            }
+            return self.paint_cache(ctx, i);
+        }
         let per = self.project.setup.per_page.max(1) as usize;
         let hide = self.field_edit.as_ref().map(|f| f.slot.clone());
         let hide_node = self.text_edit.as_ref().map(|t| t.node);
         let first = i * per;
         let shots = &self.project.shots[first.min(self.project.shots.len())..(first + per).min(self.project.shots.len())];
-        let pages = self.project.page_count();
+        let pages = self.view_pages();
         let total = self.project.total_seconds();
         let heads: Vec<(String, Option<String>)> = (first..first + shots.len()).map(|k| (self.project.shot_number(k), page::sequence_head(&self.project, k))).collect();
         let fresh = self.pages.get(&i).is_some_and(|c| {
@@ -179,17 +223,22 @@ impl StoryApp {
                             n.visible = false;
                         }
                     }
-                    page::build(&p, &self.layout, &self.assets, i, hide.as_ref())
+                    page::build(&p, &self.view, &self.assets, i, hide.as_ref())
                 }
-                None => page::build(&self.project, &self.layout, &self.assets, i, hide.as_ref()),
+                None => page::build(&self.project, &self.view, &self.assets, i, hide.as_ref()),
             };
             let tex = self.pages.remove(&i).and_then(|c| c.tex);
             self.pages.insert(i, PageCache { key, page, tex, scale: 0.0 });
         }
+        self.paint_cache(ctx, i);
+    }
+
+    /// Image de la page en cache, à la résolution du zoom.
+    fn paint_cache(&mut self, ctx: &egui::Context, i: usize) {
         let want = {
             let s = (self.zoom * ctx.pixels_per_point()) as f64;
             let limit = ctx.input(|i| i.max_texture_side).min(8192) as f64;
-            s.min(limit / self.layout.page_h).min(limit / self.layout.page_w)
+            s.min(limit / self.view.page_h).min(limit / self.view.page_w)
         };
         let c = self.pages.get_mut(&i).unwrap();
         // Pendant un zoom continu, l'ancienne image est étirée puis refaite au repos.
@@ -213,6 +262,11 @@ impl StoryApp {
     pub fn canvas(&mut self, ui: &mut egui::Ui) {
         // Les barres et panneaux, dessinés avant, ont pu changer les réglages pendant cette image.
         self.refresh_layout();
+        self.check_board();
+        self.view = match self.editing() {
+            Some(id) => self.board_layout(id),
+            None => self.layout.clone(),
+        };
         let frame = egui::Frame::new().fill(theme::canvas());
         egui::CentralPanel::default().frame(frame).show(ui, |ui| {
             let rect = ui.max_rect();
@@ -225,7 +279,7 @@ impl StoryApp {
             ui.set_clip_rect(rect);
             self.navigate(ui, &resp);
 
-            let count = self.project.page_count();
+            let count = self.view_pages();
             self.pages.retain(|i, _| *i < count);
             let mut nearest = (f32::MAX, 0);
             for i in 0..count {
@@ -250,14 +304,20 @@ impl StoryApp {
             }
             self.current_page = nearest.1;
 
-            self.composition(ui);
-            self.shot_overlays(ui);
+            if self.editing.is_none() {
+                self.composition(ui);
+                self.shot_overlays(ui);
+            } else {
+                self.board_overlays(ui);
+            }
+            self.perspective(ui);
             self.tools(ui, &resp);
             self.selection_overlay(ui);
             self.drop_targets(ui, &resp);
             self.field_editor(ui);
             self.text_editor(ui);
             self.task_bar(ui);
+            self.board_bar(ui);
         });
     }
 
@@ -275,10 +335,10 @@ impl StoryApp {
             self.pan += ui.input(|i| i.pointer.delta());
         }
         // La pile de pages ne sort jamais complètement de la vue.
-        let h = (self.project.page_count() as f32 * (self.layout.page_h as f32 + PAGE_GAP) + PAGE_GAP) * self.zoom;
+        let h = (self.view_pages() as f32 * (self.view.page_h as f32 + PAGE_GAP) + PAGE_GAP) * self.zoom;
         let m = 80.0;
         self.pan.y = self.pan.y.clamp(-(h - m).max(0.0), (self.canvas_rect.height() - m).max(0.0));
-        let w = (self.layout.page_w as f32 * self.zoom + self.canvas_rect.width()) / 2.0 - m;
+        let w = (self.view.page_w as f32 * self.zoom + self.canvas_rect.width()) / 2.0 - m;
         self.pan.x = self.pan.x.clamp(-w.max(0.0), w.max(0.0));
     }
 
@@ -360,9 +420,9 @@ impl StoryApp {
             // Emplacement libre : bouton pour ajouter un plan.
             let per = self.project.setup.per_page.max(1) as usize;
             let used = cells.len();
-            if used < per && pg + 1 == self.project.page_count() {
-                let cell = self.layout.cells[used];
-                let f = self.rect_screen(pg, self.layout.frame + cell.origin().to_vec2());
+            if used < per && pg + 1 == self.view_pages() {
+                let cell = self.view.cells[used];
+                let f = self.rect_screen(pg, self.view.frame + cell.origin().to_vec2());
                 let r = ui.interact(f, ui.scope_id().with(("add", pg)), Sense::click()).on_hover_cursor(CursorIcon::PointingHand);
                 let col = if r.hovered() { theme::accent() } else { Color32::from_gray(190) };
                 ui.painter().rect_stroke(f, 3.0, Stroke::new(1.0, col), egui::StrokeKind::Inside);
@@ -500,11 +560,11 @@ impl StoryApp {
     /// Objet visé : ce qui est dessiné sous le pointeur, sinon le trait le plus proche, sinon
     /// l'intérieur d'une forme ou d'un groupe. Rend une feuille, ou un groupe pris par sa boîte.
     fn pick(&self, shot: u64, p: Point, loose: bool) -> Option<NodeId> {
-        let items = &self.project.shot(shot)?.items;
+        let items = self.project.board(shot)?;
         let unit = self.unit(shot);
         let hit = |tol: f64| items.iter().rev().find_map(|n| n.hit(p, tol * unit));
         hit(GRAB_TIGHT).or_else(|| hit(GRAB_NEAR)).or_else(|| {
-            let max = self.project.frame_rect().area() * 0.5;
+            let max = self.project.board_rect(shot).area() * 0.5;
             let found = items.iter().rev().filter_map(|n| n.hit_loose(p, GRAB_TIGHT * unit, max));
             found.min_by(|a, b| a.0.total_cmp(&b.0)).map(|x| x.1).filter(|_| loose)
         })
@@ -512,8 +572,8 @@ impl StoryApp {
 
     /// `p` est dans la boîte de la sélection, et celle-ci peut bouger.
     fn in_selection(&self, shot: u64, p: Point) -> bool {
-        let Some(s) = self.project.shot(shot).filter(|_| self.active == Some(shot) && self.crop.is_none()) else { return false };
-        let free = self.selection.iter().all(|id| find(&s.items, *id).is_some_and(|n| n.visible && !n.locked));
+        let Some(s) = self.project.board(shot).filter(|_| self.active == Some(shot) && self.crop.is_none()) else { return false };
+        let free = self.selection.iter().all(|id| find(s, *id).is_some_and(|n| n.visible && !n.locked));
         free && self.selection_box().is_some_and(|o| o.contains(p, GRAB_NEAR * self.unit(shot)))
     }
 
@@ -575,12 +635,13 @@ impl StoryApp {
                 self.activate(Some(shot));
                 self.selection.clear();
                 let start = self.snap_targets(shot, &[], mods).map_or(p, |t| t.point(p, snap::REACH * self.unit(shot), (true, true)));
+                let start = self.persp_point(shot, start, mods).unwrap_or(start);
                 self.drag = Some(Drag::Shape { start, node: None });
             }
             Tool::Text => {
                 self.activate(Some(shot));
                 let tol = 5.0 * self.unit(shot);
-                let hit = self.project.shot(shot).and_then(|s| s.items.iter().rev().find_map(|n| n.hit(p, tol)));
+                let hit = self.project.board(shot).and_then(|s| s.iter().rev().find_map(|n| n.hit(p, tol)));
                 if let Some(id) = hit
                     && self.is_text(shot, id)
                 {
@@ -605,11 +666,11 @@ impl StoryApp {
     }
 
     fn items(&self, shot: u64) -> Vec<Node> {
-        self.project.shot(shot).map(|s| s.items.clone()).unwrap_or_default()
+        self.project.board(shot).cloned().unwrap_or_default()
     }
 
     fn is_text(&self, shot: u64, id: NodeId) -> bool {
-        self.project.shot(shot).and_then(|s| find(&s.items, id)).is_some_and(|n| matches!(n.kind, Kind::Text(_)))
+        self.project.board(shot).and_then(|s| find(s, id)).is_some_and(|n| matches!(n.kind, Kind::Text(_)))
     }
 
     /// Poignées de la sélection ou du recadrage.
@@ -646,20 +707,24 @@ impl StoryApp {
     }
 
     fn press_select(&mut self, shot: u64, p: Point, _pos: Pos2, mods: egui::Modifiers) {
+        // ⇧⌘+clic : libérer un objet du gabarit.
+        if mods.shift && mods.command && self.editing.is_none() && self.release_at(shot, p, GRAB_NEAR * self.unit(shot)) {
+            return;
+        }
         self.activate(Some(shot));
-        let Some(s) = self.project.shot(shot) else { return };
+        let Some(s) = self.project.board(shot) else { return };
         let tight = GRAB_TIGHT * self.unit(shot);
-        let drawn = s.items.iter().rev().find_map(|n| n.hit(p, tight));
+        let drawn = s.iter().rev().find_map(|n| n.hit(p, tight));
         // Cmd ne vise que ce qui est dessiné : le cadre de sélection peut partir d'un vide.
         let leaf = drawn.or_else(|| self.pick(shot, p, !mods.command));
         if drawn.is_none() && !mods.shift && !mods.command && self.in_selection(shot, p) {
             // Un vide de la boîte bleue déplace la sélection ; un simple clic vise ce qui s'y trouve.
             let tap = match leaf {
-                Some(l) if self.selection.iter().any(|id| *id == l || find(&s.items, *id).is_some_and(|n| find(n.children(), l).is_some())) => None,
-                Some(l) => Some(top_of(&s.items, l).into_iter().collect()),
+                Some(l) if self.selection.iter().any(|id| *id == l || find(s, *id).is_some_and(|n| find(n.children(), l).is_some())) => None,
+                Some(l) => Some(top_of(s, l).into_iter().collect()),
                 None => Some(Vec::new()),
             };
-            self.drag = Some(Drag::Move { start: p, orig: s.items.clone(), moved: false, clone: mods.alt, tap });
+            self.drag = Some(Drag::Move { start: p, orig: s.clone(), moved: false, clone: mods.alt, tap });
             return;
         }
         let Some(leaf) = leaf else {
@@ -669,8 +734,8 @@ impl StoryApp {
             return;
         };
         // Un objet déjà sélectionné dans un groupe le reste ; sinon on prend le groupe entier.
-        let inner = self.selection.iter().copied().find(|id| *id == leaf || find(&s.items, *id).is_some_and(|n| find(n.children(), leaf).is_some()));
-        let hit = if mods.command { leaf } else { inner.or_else(|| top_of(&s.items, leaf)).unwrap_or(leaf) };
+        let inner = self.selection.iter().copied().find(|id| *id == leaf || find(s, *id).is_some_and(|n| find(n.children(), leaf).is_some()));
+        let hit = if mods.command { leaf } else { inner.or_else(|| top_of(s, leaf)).unwrap_or(leaf) };
         if mods.shift {
             if let Some(i) = self.selection.iter().position(|x| *x == hit) {
                 self.selection.remove(i);
@@ -695,12 +760,12 @@ impl StoryApp {
             return;
         }
         let Some((shot, p)) = self.frame_at(pos) else { return };
-        let Some(s) = self.project.shot(shot) else { return };
+        let Some(s) = self.project.board(shot) else { return };
         // Un vide du groupe ne désigne aucun de ses membres : la sélection reste.
-        let Some(id) = self.pick(shot, p, true).filter(|id| find(&s.items, *id).is_some_and(|n| !n.is_group())) else { return };
+        let Some(id) = self.pick(shot, p, true).filter(|id| find(s, *id).is_some_and(|n| !n.is_group())) else { return };
         self.drag = None;
         self.selection = vec![id];
-        match find(&s.items, id).map(|n| &n.kind) {
+        match find(s, id).map(|n| &n.kind) {
             Some(Kind::Text(_)) => self.start_text(shot, id, false),
             Some(Kind::Image(_)) => self.crop = Some(id),
             _ => {}
@@ -712,12 +777,12 @@ impl StoryApp {
         if !self.settings.snap || mods.command {
             return None;
         }
-        Some(Targets::new(self.project.frame_rect(), &self.project.shot(shot)?.items, moving))
+        Some(Targets::new(self.project.board_rect(shot), self.project.board(shot)?, moving))
     }
 
     fn selection_bounds(&self) -> Option<Rect> {
-        let s = self.active_shot()?;
-        self.selection.iter().filter_map(|id| find(&s.items, *id)?.bounds()).reduce(|a, b| a.union(b))
+        let s = self.board()?;
+        self.selection.iter().filter_map(|id| find(s, *id)?.bounds()).reduce(|a, b| a.union(b))
     }
 
     fn drag_to(&mut self, ui: &egui::Ui, pos: Pos2, mods: egui::Modifiers) {
@@ -772,6 +837,12 @@ impl StoryApp {
                     // Avec Maj, seul l'axe du mouvement s'accroche.
                     d += t.rect(b + d, reach, (!mods.shift || d.x != 0.0, !mods.shift || d.y != 0.0));
                     show_guides = true;
+                }
+                // Le long d'une fuyante de la grille de perspective.
+                if let Some(c) = start_box.map(|b| b.center()).filter(|_| !mods.shift)
+                    && let Some(q) = self.persp_dir(shot, c, c + d, mods)
+                {
+                    d = q - c;
                 }
                 self.replace_items(shot, orig, |items| {
                     for id in &sel {
@@ -847,8 +918,8 @@ impl StoryApp {
                 let r = Rect::from_points(*start, p);
                 self.marquee = Some(r);
                 let mut sel = add.clone();
-                if let Some(s) = self.project.shot(shot) {
-                    for n in s.items.iter().filter(|n| n.visible && !n.locked) {
+                if let Some(s) = self.project.board(shot) {
+                    for n in s.iter().filter(|n| n.visible && !n.locked) {
                         if n.bounds().is_some_and(|b| touches(&r, b)) && !sel.contains(&n.id) {
                             sel.push(n.id);
                         }
@@ -866,12 +937,16 @@ impl StoryApp {
                     p = t.point(p, reach, (true, true));
                     show_guides = true;
                 }
+                if !mods.shift {
+                    let q = if self.tool == Tool::Line { self.persp_dir(shot, *start, p, mods) } else { self.persp_point(shot, p, mods) };
+                    p = q.unwrap_or(p);
+                }
                 let paths = self.shape_paths(*start, p, mods);
                 match node {
                     Some(id) => {
                         let id = *id;
-                        if let Some(s) = self.project.shot_mut(shot)
-                            && let Some(Node { kind: Kind::Path { paths: dst, .. }, .. }) = find_mut(&mut s.items, id)
+                        if let Some(s) = self.project.board_mut(shot)
+                            && let Some(Node { kind: Kind::Path { paths: dst, .. }, .. }) = find_mut(s, id)
                         {
                             *dst = paths;
                         }
@@ -996,9 +1071,9 @@ impl StoryApp {
     }
 
     fn replace_items(&mut self, shot: u64, orig: &[Node], f: impl FnOnce(&mut Vec<Node>)) {
-        if let Some(s) = self.project.shot_mut(shot) {
-            s.items = orig.to_vec();
-            f(&mut s.items);
+        if let Some(s) = self.project.board_mut(shot) {
+            *s = orig.to_vec();
+            f(s);
         }
         self.touch();
     }
@@ -1031,7 +1106,7 @@ impl StoryApp {
             Drag::Move { moved: false, .. } | Drag::Pan | Drag::Marquee { .. } | Drag::Pen { .. } => {}
             Drag::Scale { orig, .. } | Drag::Rotate { orig, .. } | Drag::CropHandle { orig, .. } | Drag::CropPan { orig, .. } | Drag::Anchor { orig, .. } => {
                 // Un clic sans mouvement ne laisse pas d'étape d'annulation.
-                if self.active.and_then(|a| self.project.shot(a)).is_some_and(|s| s.items == orig) {
+                if self.active.and_then(|a| self.project.board(a)).is_some_and(|s| *s == orig) {
                     self.history.undo.pop();
                 }
             }
@@ -1078,12 +1153,19 @@ impl StoryApp {
         {
             return self.end_pen(true);
         }
+        let last = self.pen.as_ref().and_then(|pen| pen.anchors.last()).map(|a| a.p);
+        let snapped = match last {
+            Some(l) => self.persp_dir(shot, l, p, mods),
+            None => self.persp_point(shot, p, mods),
+        };
         let pen = self.pen.get_or_insert(PenState { shot, anchors: Vec::new() });
         let mut p = p;
         if mods.shift
             && let Some(l) = pen.anchors.last()
         {
             p = constrain45(l.p, p);
+        } else if let Some(q) = snapped {
+            p = q;
         }
         // Le second clic d'un double-clic termine le tracé.
         if pen.anchors.last().is_some_and(|l| (l.p - p).hypot() < tol * 0.3) {
@@ -1098,10 +1180,10 @@ impl StoryApp {
 
     /// Tracés dont les points sont montrés.
     fn direct_paths(&self) -> Vec<(NodeId, Vec<SubPath>)> {
-        let Some(s) = self.active_shot() else { return Vec::new() };
+        let Some(s) = self.board() else { return Vec::new() };
         let mut v = Vec::new();
         for id in &self.selection {
-            if let Some(n) = find(&s.items, *id) {
+            if let Some(n) = find(s, *id) {
                 n.walk(&mut |n| {
                     if let Kind::Path { paths, .. } = &n.kind {
                         v.push((n.id, paths.clone()));
@@ -1258,7 +1340,7 @@ impl StoryApp {
         }
         let Some(o) = self.selection_box() else { return };
         if let Some(id) = self.crop
-            && let Some(Node { kind: Kind::Image(i), .. }) = self.active_shot().and_then(|s| find(&s.items, id)).cloned().as_ref()
+            && let Some(Node { kind: Kind::Image(i), .. }) = self.board().and_then(|s| find(s, id)).cloned().as_ref()
         {
             // Étendue entière de l'image, en pointillé.
             let c = [(0.0, 0.0), (i.w, 0.0), (i.w, i.h), (0.0, i.h), (0.0, 0.0)].map(|(x, y)| self.sp(shot, i.m * Point::new(x, y)));
@@ -1327,13 +1409,27 @@ impl StoryApp {
                     }
                 }
             }
+            Payload::Master(m) => {
+                if self.editing.is_some() {
+                    return;
+                }
+                if let Some((shot, _)) = self.frame_at(pos) {
+                    if let Some((pg, f)) = self.shot_frame(shot) {
+                        ui.painter().rect_stroke(self.rect_screen(pg, f).expand(2.0), 2.0, Stroke::new(2.5, theme::accent()), egui::StrokeKind::Outside);
+                    }
+                    if resp.dnd_release_payload::<Payload>().is_some() {
+                        let m = *m;
+                        self.drop_master(m, shot);
+                    }
+                }
+            }
             Payload::Shots(ids) => {
                 let Some(i) = self.cell_at(pos) else { return };
                 let (id, seq) = (self.project.shots[i].id, self.project.shots[i].seq);
                 let Some((pg, _)) = self.shot_frame(id) else { return };
                 let per = self.project.setup.per_page.max(1) as usize;
-                let r = self.rect_screen(pg, self.layout.cells[i % per]);
-                let vertical = self.layout.cols == 1;
+                let r = self.rect_screen(pg, self.view.cells[i % per]);
+                let vertical = self.view.cols == 1;
                 let after = if vertical { pos.y > r.center().y } else { pos.x > r.center().x };
                 let st = Stroke::new(3.0, theme::accent());
                 if vertical {
@@ -1536,7 +1632,7 @@ impl StoryApp {
             t.at = ui.input(|i| i.pointer.latest_pos());
         }
         let Some((shot, node, focus, created, clicked)) = self.text_edit.as_ref().map(|t| (t.shot, t.node, t.focus, t.created, t.at)) else { return };
-        let Some(Node { kind: Kind::Text(body), .. }) = self.project.shot(shot).and_then(|s| find(&s.items, node)).cloned() else {
+        let Some(Node { kind: Kind::Text(body), .. }) = self.project.board(shot).and_then(|s| find(s, node)).cloned() else {
             self.text_edit = None;
             return;
         };
@@ -1589,8 +1685,8 @@ impl StoryApp {
             if !created {
                 self.checkpoint(&format!("type:text{node}"));
             }
-            if let Some(s) = self.project.shot_mut(shot)
-                && let Some(Node { kind: Kind::Text(b), .. }) = find_mut(&mut s.items, node)
+            if let Some(s) = self.project.board_mut(shot)
+                && let Some(Node { kind: Kind::Text(b), .. }) = find_mut(s, node)
             {
                 // Le texte centré ou aligné à droite grandit autour de son ancrage.
                 let (w0, _) = b.local_size();
@@ -1616,8 +1712,8 @@ impl StoryApp {
     fn context_select(&mut self, pos: Pos2) {
         let Some((shot, p)) = self.frame_at(pos) else { return };
         self.activate(Some(shot));
-        let Some(s) = self.project.shot(shot) else { return };
-        if let Some(id) = self.pick(shot, p, true).and_then(|l| top_of(&s.items, l)) {
+        let Some(s) = self.project.board(shot) else { return };
+        if let Some(id) = self.pick(shot, p, true).and_then(|l| top_of(s, l)) {
             if !self.selection.contains(&id) {
                 self.selection = vec![id];
             }
@@ -1672,7 +1768,7 @@ impl StoryApp {
         shown
             .map(|(i, c, t)| {
                 let r = self.page_rect(i);
-                let fresh = c.page.cells.iter().zip(&self.layout.cells).all(|(a, b)| a.rect == *b);
+                let fresh = c.page.cells.iter().zip(&self.view.cells).all(|(a, b)| a.rect == *b);
                 (t.aspect_ratio(), r.width() / r.height(), fresh, self.canvas_rect.contains_rect(r))
             })
             .collect()

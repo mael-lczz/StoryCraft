@@ -76,6 +76,12 @@ pub struct StoryApp {
     pub canvas_rect: egui::Rect,
     pub current_page: usize,
     pub layout: Layout,
+    /// Mise en page affichée : celle du projet, ou la page d'un gabarit ou d'un plan au sol.
+    pub view: Layout,
+    /// Gabarit ou plan au sol en cours d'édition.
+    pub editing: Option<Editing>,
+    /// Ce dont la page du gabarit ou du plan au sol dépend.
+    pub board_key: Option<(u64, u64, Option<NodeId>)>,
     layout_setup: Setup,
     pub pages: HashMap<usize, PageCache>,
     pub zoom_changed: Option<Instant>,
@@ -87,8 +93,22 @@ pub struct StoryApp {
     pub thumbs: HashMap<String, (Vec<Node>, f64, egui::TextureHandle)>,
     pub tab: Tab,
     pub lower: LowerTab,
+    /// Derniers onglets demandés, pour voir les nouvelles demandes.
+    pub tab_seen: Tab,
+    pub lower_seen: LowerTab,
+    /// Panneaux affichés (sinon, la zone de travail seule).
     pub show_panels: bool,
-    pub show_shots: bool,
+    /// Disposition des panneaux.
+    pub dock: egui_dock::DockState<crate::docks::Pane>,
+    /// Espaces de travail enregistrés, et celui choisi.
+    pub spaces: Vec<crate::docks::UserSpace>,
+    pub space: Option<String>,
+    /// Disposition telle qu'écrite sur le disque.
+    pub layout_saved: String,
+    /// La disposition s'enregistre (pas dans les tests).
+    pub persist_layout: bool,
+    /// Taille de la zone des panneaux à l'image précédente.
+    pub dock_size: Option<egui::Rect>,
     pub preset_query: String,
     pub preset_cat: Option<usize>,
     pub preset_color: usize,
@@ -138,6 +158,9 @@ impl StoryApp {
         let layout = storycraft_core::layout(&project.setup);
         let mut app = StoryApp {
             layout_setup: project.setup.clone(),
+            view: layout.clone(),
+            editing: None,
+            board_key: None,
             layout,
             project,
             assets: Assets::default(),
@@ -193,8 +216,15 @@ impl StoryApp {
             thumbs: HashMap::new(),
             tab: Tab::Properties,
             lower: LowerTab::Presets,
+            tab_seen: Tab::Properties,
+            lower_seen: LowerTab::Presets,
             show_panels: true,
-            show_shots: true,
+            dock: crate::docks::builtin("default"),
+            spaces: Vec::new(),
+            space: Some("default".into()),
+            layout_saved: String::new(),
+            persist_layout: native_menu,
+            dock_size: None,
             preset_query: String::new(),
             preset_cat: None,
             preset_color: 0,
@@ -227,6 +257,7 @@ impl StoryApp {
             native: native_menu.then(|| crate::mac::NativeMenu::new(ctx)),
         };
         if native_menu {
+            app.load_layout();
             // La bibliothèque se lit en arrière-plan : des fichiers Illustrator peuvent être longs à convertir.
             app.presets.root = app.settings.presets_dir.clone().unwrap_or_else(store::default_presets_dir);
             app.reload_templates();
@@ -294,7 +325,7 @@ impl StoryApp {
 
     fn restore(&mut self, s: Snapshot) {
         self.project = (*s.project).clone();
-        self.active = s.active.filter(|a| self.project.shot(*a).is_some());
+        self.active = s.active.filter(|a| self.project.board(*a).is_some());
         self.selection = s.selection;
         self.anchors.clear();
         self.crop = None;
@@ -335,7 +366,7 @@ impl StoryApp {
         if self.active.is_none_or(|a| !self.shot_sel.contains(&a)) {
             self.shot_sel = self.active.into_iter().collect();
         }
-        let items = self.active.and_then(|a| self.project.shot(a)).map(|s| &s.items[..]).unwrap_or(&[]);
+        let items = self.active.and_then(|a| self.project.board(a)).map(|s| &s[..]).unwrap_or(&[]);
         self.selection.retain(|id| storycraft_core::find(items, *id).is_some());
         self.anchors.retain(|a| storycraft_core::find(items, a.0).is_some());
     }
@@ -370,6 +401,7 @@ impl StoryApp {
         self.shot_sel = self.active.into_iter().collect();
         self.seq_rename = None;
         self.picking = None;
+        self.editing = None;
         self.grid = false;
         self.schedule = false;
         self.day_rename = None;
@@ -423,6 +455,7 @@ impl StoryApp {
                     self.legacy = legacy.then(|| path.to_path_buf());
                 }
             }
+            Err(e) if store::is_newer(&e) => self.dialogs.push(Dialog::Newer(e.trim_start_matches('\u{2060}').to_string())),
             Err(e) => {
                 self.settings.recent.retain(|r| r != path || path.exists());
                 self.error(tr("Ouverture impossible"), e);
@@ -651,7 +684,12 @@ impl StoryApp {
             ratio: self.project.setup.ratio,
             per_page: self.project.setup.per_page,
             panels: self.show_panels,
-            shots: self.show_shots,
+            panes: crate::docks::Pane::PANELS.into_iter().filter(|p| self.show_panels && self.pane_open(*p)).collect(),
+            spaces: self.space_names(),
+            space: self.active_space(),
+            user_spaces: self.spaces.len(),
+            editing: self.editing.is_some(),
+            perspective: self.settings.perspective,
             snap: self.settings.snap,
             lang: i18n::ui(),
             page: self.project.setup.page,
@@ -841,7 +879,7 @@ impl StoryApp {
         let mut images = Vec::new();
         let mut packs = Vec::new();
         // Lâchés sur l'onglet des presets, les fichiers rejoignent la bibliothèque.
-        if self.open && self.show_panels && self.lower == LowerTab::Presets && pos.is_some_and(|p| self.presets.rect.contains(p)) && !files.is_empty() {
+        if self.open && pos.is_some_and(|p| self.presets.rect.contains(p)) && !files.is_empty() {
             let list: Vec<PathBuf> = files.iter().map(|f| f.path().to_path_buf()).collect();
             return self.import_presets(&list);
         }
@@ -920,6 +958,7 @@ impl eframe::App for StoryApp {
         }
         if self.quitting {
             let _ = self.settings.save();
+            self.save_layout();
             ctx.send_viewport_cmd(egui::ViewportCommand::Close);
         }
         self.dropped_files(&ctx);
@@ -936,18 +975,10 @@ impl eframe::App for StoryApp {
             self.status_bar(ui);
             self.hint_bar(ui);
             self.toolbar(ui);
-            if self.show_shots {
-                self.shots_panel(ui);
-            }
             if self.show_panels {
-                self.right_dock(ui);
-            }
-            if self.schedule {
-                self.schedule_view(ui);
-            } else if self.grid {
-                self.grid_view(ui);
+                self.dock_ui(ui);
             } else {
-                self.canvas(ui);
+                self.workspace_view(ui);
             }
             self.find_bar(&ctx);
         } else {

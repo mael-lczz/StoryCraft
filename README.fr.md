@@ -6,7 +6,7 @@ StoryCraft est une application native écrite en Rust (egui). Elle vise d'abord 
 
 *[Read in English](README.md)*
 
-Version 0.4.0. Projet indépendant, dans les conventions de la suite ArtCraft, non affilié à ArtCraft.
+Version 0.5.0. Projet indépendant, dans les conventions de la suite ArtCraft, non affilié à ArtCraft.
 
 ---
 
@@ -41,7 +41,10 @@ Version 0.4.0. Projet indépendant, dans les conventions de la suite ArtCraft, n
 - Opacité par objet, pipette, palette de couleurs par projet.
 - Repères de composition (tiers, zones sûres, 9:16 compris) et calque fantôme du plan précédent : à l'écran seulement, jamais exportés.
 - Import d'image avec recadrage dans la case ; plusieurs images d'un coup, une par plan ; collage d'images, de textes et de fichiers.
-- 113 presets à glisser dans les cases : personnages, flèches, cadres et décor. Ils restent modifiables, et une sélection peut devenir un preset personnel.
+- 130 presets à glisser dans les cases : personnages, flèches, cadres, décor, et vue de dessus pour les plans au sol. Ils restent modifiables, et une sélection peut devenir un preset personnel.
+- Gabarits, comme dans InDesign : des objets dessinés une fois (un décor, un personnage) et partagés par plusieurs plans. On modifie le gabarit, tous les plans qui l'utilisent changent. Un plan peut recevoir plusieurs gabarits, chacun placé, agrandi et retourné à sa façon (plan large ou gros plan). ⇧⌘+clic libère un objet du gabarit dans ce plan seulement ; « Rétablir » le relie de nouveau ; « Détacher du gabarit » transforme tout en objets ordinaires. Un gabarit peut s'appuyer sur un autre (les boucles sont refusées).
+- Plan au sol par séquence (un pour tout le projet sinon), dessiné avec les mêmes outils : caméras avec leur angle de champ, personnages orientés, déplacements, murs, portes, fenêtres, meubles, lumières. Une caméra liée à un plan affiche son numéro, qui suit la numérotation ; un clic mène au plan. L'axe des 180° entre deux personnages signale, à l'écran, les caméras qui le franchissent. Imprimé dans le PDF, en option, avant les plans de la séquence.
+- Grille de perspective par plan : un, deux ou trois points de fuite, y compris hors de la case. Plume, ligne, rectangle et déplacements s'alignent sur les fuyantes (Cmd suspend). Copie vers d'autres plans ou toute la séquence, densité et opacité réglables. Jamais exportée.
 - Presets personnels en dossiers, dans un dossier à ouvrir dans le Finder. Import de SVG, AI et PDF (en tracés modifiables quand c'est possible), PNG, JPG et autres images ; partage en un seul fichier `.storypresets`.
 
 ### Fichiers
@@ -50,6 +53,11 @@ Version 0.4.0. Projet indépendant, dans les conventions de la suite ArtCraft, n
 - PDF de présentation : couverture, logo, champs techniques masqués.
 - Timeline DaVinci Resolve (FCPXML ou EDL) : une image par plan à sa durée, séquences en marqueurs.
 - Export des plans en PNG ou JPG. Liste de plans en CSV, à exporter et à importer.
+
+### Espace de travail
+- Panneaux (Propriétés, Plan, Page, Champs, Presets, Calques, Gabarits et liste des plans) à déplacer, regrouper en onglets, empiler, redimensionner, replier et fermer ; le menu « Fenêtre » les rouvre.
+- Panneaux flottants, comme dans Illustrator ou Photoshop, gardés dans la fenêtre de l'app. Glissé vers un bord ou un autre panneau, un panneau s'y raccroche, avec un aperçu de l'emplacement.
+- Espaces de travail : enregistrer, renommer, supprimer, rétablir, choisir dans le menu « Fenêtre » ou par raccourci (⌥⌘1 à ⌥⌘4 pour ceux fournis). Fournis : Par défaut, Dessin, Découpage, Tournage. La disposition est gardée d'un lancement à l'autre.
 
 ### Paramètres
 - Thème sombre ou clair, couleur d'accentuation au choix, dossiers par défaut, presets, raccourcis clavier modifiables, langue de l'interface.
@@ -92,7 +100,7 @@ cargo test --workspace
 cargo run --release -p storycraft-core --example export_matrice -- sortie
 ```
 
-La seconde commande exporte environ 105 PDF (tous les formats de page, portrait, paysage, tous les ratios, 1 à 9 cases) et leur aperçu. `packaging/verif/pdfcheck.swift` les compare avec le moteur PDF de macOS.
+La seconde commande exporte environ 110 PDF (tous les formats de page, portrait, paysage, tous les ratios, 1 à 9 cases, gabarits et plans au sol) et leur aperçu. `packaging/verif/pdfcheck.swift` les compare avec le moteur PDF de macOS.
 
 ## Prise en main
 
@@ -110,6 +118,10 @@ La seconde commande exporte environ 105 PDF (tous les formats de page, portrait,
 - **Rechercher et remplacer** : ⌘F.
 - **Paramètres** : ⌘, ou la roue dentée : thème et couleur d'accentuation, langues, enregistrement, presets, raccourcis, valeurs par défaut, agents IA.
 - **Images** : icône de la barre d'outils, ou glisser un fichier depuis le Finder sur une case.
+- **Panneaux et espaces de travail** : glisser un onglet pour le déplacer, le regrouper ou le détacher ; clic droit sur un onglet pour le fermer ou le détacher ; ▼ replie une pile. « Fenêtre » rouvre les panneaux et contient les espaces de travail.
+- **Gabarits** : panneau « Gabarits ». « Depuis la sélection » fait des objets choisis un gabarit appliqué au plan. Glisser un gabarit sur un plan (sur la sélection, ou sur un en-tête de séquence pour toute la séquence) ; double-clic pour le dessiner, « Terminé » pour revenir aux pages. Le placement propre à chaque plan (position, taille, miroir) est dans l'onglet « Plan ».
+- **Plan au sol** : l'icône de plan en bas à droite, ou ⌥⌘B, ouvre le plan au sol de la séquence du plan actif (clic droit pour les autres). Presets « Vue de dessus ». Une caméra sélectionnée se lie à un plan dans « Propriétés » ; deux personnages sélectionnés y donnent l'axe des 180°. Dans l'export PDF, cocher « Plans au sol avant leur séquence ».
+- **Grille de perspective** : onglet « Plan », 1, 2 ou 3 points ; glisser les points de fuite sur la page. ⌥⌘R affiche ou masque les grilles.
 
 ## Agents IA (MCP)
 
@@ -143,7 +155,8 @@ Pour un autre agent, « Copier la configuration » dans cette page donne le text
 | Import | `import_csv`, `import_images`, `import_shots` |
 | Mise en page et champs | `list_templates`, `set_layout`, `set_fields` |
 | Plans | `get_shot`, `add_shots`, `update_shots`, `move_shot`, `duplicate_shot`, `delete_shots`, `set_sequences`, `set_schedule`, `find_replace` |
-| Dessin | `list_presets`, `draw`, `update_items`, `delete_items` |
+| Dessin | `list_presets`, `draw`, `update_items`, `delete_items` (dans un plan, un gabarit ou un plan au sol) |
+| Gabarits, plans au sol, perspective | `add_master`, `update_master`, `apply_master`, `floor_plan`, `set_perspective` |
 | Contrôle | `render` (PNG d'un plan ou d'une page), `check_project`, `get_changes`, `undo` |
 
 ### Sécurité
@@ -172,13 +185,13 @@ Pour un autre agent, « Copier la configuration » dans cette page donne le text
 | Quoi | Où |
 |---|---|
 | Projet `.storycraft` | zip : `project.json` + `images/` + `past/` (historique de versions et révisions) |
-| Réglages, modèles, presets personnels (dossier au choix), récupération | `~/Library/Application Support/StoryCraft` (macOS), `%APPDATA%\StoryCraft` (Windows), `~/.local/share/StoryCraft` (Linux) |
+| Réglages, disposition des panneaux et espaces de travail (`layout.json`), modèles, presets personnels (dossier au choix), récupération | `~/Library/Application Support/StoryCraft` (macOS), `%APPDATA%\StoryCraft` (Windows), `~/.local/share/StoryCraft` (Linux) |
 
 La sauvegarde automatique écrit dans le fichier du projet quatre secondes après la dernière modification (délai et désactivation dans les paramètres). Un projet jamais enregistré est copié dans `recuperation` et proposé au lancement suivant.
 
 Une version du projet est gardée à l'enregistrement, puis toutes les dix minutes de travail (« Fichier › Historique des versions… »). L'historique et les révisions sont dans le fichier du projet : ils le suivent s'il est déplacé ou envoyé. « Fichier › Copie à envoyer, sans historique… » en enregistre une copie sans eux. L'historique que la version 0.3 gardait sur l'ordinateur passe dans le fichier au premier enregistrement.
 
-Un projet ouvert dans la version 0.4 s'enregistre dans un nouveau format que les versions précédentes ne savent pas lire. Les projets des versions 0.1, 0.2 et 0.3 s'ouvrent tels quels.
+Un projet ouvert dans la version 0.5 s'enregistre dans un nouveau format (gabarits, plans au sol, grilles de perspective) que les versions précédentes ne savent pas lire. Les projets des versions 0.1 à 0.4 s'ouvrent tels quels. Un projet d'une version plus récente ne s'ouvre pas : l'app le dit et propose de chercher la mise à jour.
 
 Les images importées de plus de 4096 px sont réduites, et certains formats sont convertis : gardez vos originaux.
 

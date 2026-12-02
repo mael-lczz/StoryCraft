@@ -283,7 +283,7 @@ fn main() {
             let table = list::scenes(&p, &assets, &opt);
             std::fs::write(format!("{dir}/{name}_liste.pdf"), list::export(&p, &assets, &opt).unwrap()).unwrap();
             let d = revision::diff(&old, &p);
-            let x = revision::Extras { label: Some(revision::stamp("V2", 1_796_000_000_000, p.lang)), marks: d.marks() };
+            let x = revision::Extras { label: Some(revision::stamp("V2", 1_796_000_000_000, p.lang)), marks: d.marks(), floors: false };
             let tail = revision::summary(&past.revisions[0], &old, &p, &d, "V2", "Retours du client", 1_796_000_000_000);
             let mut sent: Vec<scene::Scene> = (0..p.page_count())
                 .map(|i| {
@@ -295,6 +295,44 @@ fn main() {
             sent.extend(tail.clone());
             let all: Vec<usize> = (0..p.page_count()).collect();
             std::fs::write(format!("{dir}/{name}_revision.pdf"), page::export_sent(&p, &assets, &all, None, &x, tail).unwrap()).unwrap();
+            // Gabarits (dont un agrandi et retourné) et plans au sol avant chaque séquence.
+            let (mut q, qa) = projet(Setup { page, orientation: o, per_page: 4, ..Default::default() }, 6);
+            let decor = std::mem::take(&mut q.shots[0].items);
+            let m = q.add_master("Décor", decor);
+            let ids: Vec<u64> = q.shots.iter().map(|s| s.id).collect();
+            q.apply_master(m, &ids);
+            let femme = presets::by_name("Femme debout, de face").unwrap().nodes.clone();
+            let mut perso: Vec<Node> = femme.into_iter().map(|mut n| {
+                n.transform(Affine::translate((1100.0, q.frame_h() * 0.55)) * Affine::scale(0.8), RotChange::Keep, true);
+                n
+            }).collect();
+            q.refresh_ids(&mut perso);
+            let c = q.add_master("Personnage", perso);
+            q.apply_master(c, &ids[2..5]);
+            (q.shots[3].masters[1].scale, q.shots[3].masters[1].flip, q.shots[3].masters[1].dx) = (1.6, true, -300.0);
+            let (s1, s2) = (q.make_sequence(&ids[..3], "Salon").unwrap(), q.make_sequence(&ids[3..], "Rue").unwrap());
+            for (seq, shots) in [(s1, &ids[..3]), (s2, &ids[3..])] {
+                let f = q.ensure_floor(Some(seq));
+                let mut items = Vec::new();
+                for (name, x, y) in [("Mur", 800.0, 80.0), ("Personnage vu de dessus", 500.0, 600.0), ("Personnage vu de dessus", 1100.0, 600.0), ("Caméra vue de dessus, focale normale", 800.0, 1000.0), ("Table vue de dessus", 800.0, 600.0)] {
+                    for mut n in presets::by_name(name).unwrap().nodes.clone() {
+                        n.translate(kurbo::Vec2::new(x, y));
+                        items.push(n);
+                    }
+                }
+                q.refresh_ids(&mut items);
+                let cam = items[3].id;
+                let fl = q.floor_mut(f).unwrap();
+                fl.items = items;
+                fl.cameras.insert(cam, Some(shots[0]));
+            }
+            let all: Vec<usize> = (0..q.page_count()).collect();
+            let fx = revision::Extras { floors: true, ..Default::default() };
+            std::fs::write(format!("{dir}/{name}_gabarits.pdf"), page::export_sent(&q, &qa, &all, None, &fx, Vec::new()).unwrap()).unwrap();
+            let masters = storycraft_core::floor::with_floors(&q, &qa, &all, page::scenes(&q, &qa));
+            for (i, s) in masters.iter().enumerate() {
+                raster::render_page(s, &qa, scale).unwrap().save_png(format!("{dir}/{name}_gabarits_apercu{}.png", i + 1)).unwrap();
+            }
             for (base, list) in [(name.clone(), &scenes), (format!("{name}_presentation"), &shown), (format!("{name}_liste"), &table), (format!("{name}_revision"), &sent)] {
                 for (i, s) in list.iter().enumerate() {
                     raster::render_page(s, &assets, scale).unwrap().save_png(format!("{dir}/{base}_apercu{}.png", i + 1)).unwrap();

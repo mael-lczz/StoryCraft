@@ -100,14 +100,14 @@ impl NativeMenu {
         let _ = menu.append(&app);
         let mut window = None;
         for (top, title, entries) in commands::menus(st) {
-            if top == Top::Help {
-                let w = Submenu::new(tr("Fenêtre"), true);
-                let _ = w.append(&PredefinedMenuItem::minimize(Some(tr("Placer dans le Dock"))));
-                let _ = w.append(&PredefinedMenuItem::fullscreen(Some(tr("Plein écran"))));
-                let _ = menu.append(&w);
-                window = Some(w);
-            }
             let sub = Submenu::new(title, true);
+            // Le menu Fenêtre du système reçoit aussi les panneaux et les espaces de travail.
+            if top == Top::Window {
+                let _ = sub.append(&PredefinedMenuItem::minimize(Some(tr("Placer dans le Dock"))));
+                let _ = sub.append(&PredefinedMenuItem::fullscreen(Some(tr("Plein écran"))));
+                let _ = sub.append(&PredefinedMenuItem::separator());
+                window = Some(sub.clone());
+            }
             self.fill(&sub, &entries);
             let _ = menu.append(&sub);
         }

@@ -2649,3 +2649,330 @@ fn v04_en_anglais_et_en_clair() {
     assert!(miss.is_empty(), "{miss:?}");
     crate::theme::choose(&ctx, store::Theme::Dark);
 }
+
+// --- V0.5 ----------------------------------------------------------------------------------------
+
+/// Point d'une surface (plan, gabarit ou plan au sol) à l'écran, de 0 à 1.
+fn on_board(h: &H, id: u64, u: f64, v: f64) -> Pos2 {
+    let r = h.state().project.board_rect(id);
+    h.state().test_screen(id, kurbo::Point::new(r.width() * u, r.height() * v))
+}
+
+fn name_dialog(h: &mut H, name: &str) {
+    if let Some(Dialog::Name { text, .. }) = h.state_mut().dialogs.last_mut() {
+        *text = name.into();
+    }
+    h.run_steps(2);
+    key(h, Key::Enter);
+}
+
+fn shot_mods(h: &mut H, p: Pos2, m: Modifiers) {
+    h.event_modifiers(Event::PointerMoved(p), m);
+    h.step();
+    button(h, p, true, m);
+    button(h, p, false, m);
+    h.run_steps(25);
+}
+
+#[test]
+fn gabarits_dans_l_interface() {
+    let mut h = project();
+    let ids: Vec<u64> = h.state().project.shots.iter().map(|s| s.id).collect();
+    // Un sol dessiné dans le plan 1 devient un gabarit, appliqué à ce plan.
+    key(&mut h, Key::M);
+    let (a, b) = (at(&h, 0, 0.05, 0.7), at(&h, 0, 0.95, 0.9));
+    drag(&mut h, a, b);
+    key(&mut h, Key::V);
+    run(&mut h, Cmd::NewMaster);
+    name_dialog(&mut h, "Cuisine");
+    let m = h.state().project.masters[0].id;
+    assert!(items(&h, 0).is_empty());
+    assert_eq!(h.state().project.shots[0].masters.len(), 1);
+    assert_eq!(h.state().project.drawn(&h.state().project.shots[0]).len(), 1);
+    // Glisser le gabarit du panneau sur le plan 2.
+    h.state_mut().show_pane(crate::docks::Pane::Masters);
+    h.run_steps(3);
+    shot(&mut h, "140-gabarits-panneau");
+    let from = h.get_by_label("Cuisine").rect().center();
+    let to = at(&h, 1, 0.5, 0.5);
+    drag(&mut h, from, to);
+    assert_eq!(h.state().project.master_users(m), ids);
+    // Dessiner dans le gabarit : tous ses plans suivent.
+    let row = h.get_by_label("Cuisine").rect().center();
+    double_click(&mut h, row);
+    assert_eq!(h.state().editing(), Some(m));
+    key(&mut h, Key::L);
+    let (a, b) = (on_board(&h, m, 0.4, 0.2), on_board(&h, m, 0.6, 0.6));
+    drag(&mut h, a, b);
+    assert_eq!(h.state().project.master(m).unwrap().items.len(), 2);
+    assert!(items(&h, 0).is_empty(), "rien dans le plan lui-même");
+    shot(&mut h, "141-gabarit-edition");
+    key(&mut h, Key::V);
+    run(&mut h, Cmd::LeaveBoard);
+    assert_eq!(h.state().editing(), None);
+    assert_eq!(h.state().active, Some(ids[1]), "le plan actif d'avant");
+    assert!(h.state().project.shots.iter().all(|s| h.state().project.drawn(s).len() == 2));
+    // Un clic simple ne prend pas l'objet du gabarit (ici, sur le trait de l'ellipse).
+    let p = at(&h, 1, 0.5, 0.2);
+    click(&mut h, p);
+    assert!(h.state().selection.is_empty());
+    // ⇧⌘+clic le libère dans ce plan seulement.
+    shot_mods(&mut h, p, Modifiers { shift: true, command: true, ..Default::default() });
+    assert_eq!(items(&h, 1).len(), 1);
+    assert_eq!(h.state().selection, vec![items(&h, 1)[0].id]);
+    let local = items(&h, 1)[0].id;
+    assert_eq!(h.state().project.released_from(ids[1], local).map(|x| x.0), Some(m));
+    h.state_mut().tab = Tab::Properties;
+    h.run_steps(3);
+    shot(&mut h, "142-objet-libere");
+    // Le gabarit change : le plan 1 suit, l'objet libéré du plan 2 non.
+    let moved = |h: &H, i: usize| h.state().project.drawn(&h.state().project.shots[i]).iter().map(|n| n.bounds().unwrap().x0).fold(0.0, f64::max);
+    let before = (moved(&h, 0), moved(&h, 1));
+    h.state_mut().mutate("", |p| p.master_mut(m).unwrap().items[1].translate(kurbo::Vec2::new(100.0, 0.0)));
+    h.run_steps(2);
+    assert!(moved(&h, 0) > before.0 + 50.0 && (moved(&h, 1) - before.1).abs() < 1e-6);
+    // Rétablir (panneau Propriétés) relie de nouveau l'objet.
+    click_label(&mut h, "Rétablir");
+    assert!(items(&h, 1).is_empty() && h.state().project.shots[1].masters[0].released.is_empty());
+    // Placement propre au plan : agrandi et retourné.
+    h.state_mut().mutate("", |p| {
+        let u = &mut p.shots[1].masters[0];
+        (u.scale, u.flip) = (0.5, true);
+    });
+    h.state_mut().tab = Tab::Shot;
+    h.run_steps(3);
+    shot(&mut h, "143-gabarit-place");
+    // Supprimer le gabarit en gardant ses objets.
+    h.state_mut().ask_delete_master(m);
+    h.run_steps(2);
+    assert!(matches!(h.state().dialogs.last(), Some(Dialog::DeleteMaster(_))));
+    shot(&mut h, "144-supprimer-gabarit");
+    click_label(&mut h, "Laisser les objets");
+    assert!(h.state().project.masters.is_empty());
+    assert_eq!((items(&h, 0).len(), items(&h, 1).len()), (2, 2));
+    // Tout s'annule.
+    run(&mut h, Cmd::Undo);
+    assert_eq!(h.state().project.masters.len(), 1);
+    // Thème clair : panneau des gabarits et page du gabarit.
+    let ctx = h.ctx.clone();
+    crate::theme::choose(&ctx, store::Theme::Light);
+    h.run_steps(3);
+    h.state_mut().edit_board(m);
+    h.run_steps(4);
+    shot(&mut h, "150-gabarit-clair");
+    h.state_mut().leave_board();
+    h.state_mut().set_ui_lang(Some(Lang::EN));
+    h.run_steps(4);
+    shot(&mut h, "151-gabarits-anglais");
+    h.state_mut().set_ui_lang(Some(Lang::FR));
+    crate::theme::choose(&ctx, store::Theme::Dark);
+}
+
+#[test]
+fn plan_au_sol_dans_l_interface() {
+    let mut h = project();
+    let ids: Vec<u64> = h.state().project.shots.iter().map(|s| s.id).collect();
+    h.state_mut().mutate("", |p| p.make_sequence(&ids, "Salon"));
+    run(&mut h, Cmd::FloorPlan);
+    let f = h.state().editing().expect("plan au sol ouvert");
+    assert_eq!(h.state().project.floor(f).unwrap().seq, h.state().project.shots[0].seq);
+    let preset = |name: &str| PresetRef::Builtin(presets::library().iter().position(|p| p.name == name).unwrap());
+    let at_floor = |x: f64, y: f64| kurbo::Point::new(x, y);
+    let person = preset("Personnage vu de dessus");
+    h.state_mut().drop_preset(&person, f, at_floor(500.0, 600.0));
+    h.state_mut().drop_preset(&person, f, at_floor(1100.0, 600.0));
+    h.state_mut().drop_preset(&preset("Caméra vue de dessus, focale normale"), f, at_floor(800.0, 1000.0));
+    let cam = h.state().selection[0];
+    h.state_mut().drop_preset(&preset("Caméra vue de dessus, grand angle"), f, at_floor(800.0, 200.0));
+    let cam2 = h.state().selection[0];
+    let fl = h.state().project.floor(f).unwrap().clone();
+    assert_eq!(fl.items.len(), 4);
+    assert_eq!(fl.cameras.len(), 2, "les caméras sont reconnues");
+    // Lier les caméras à leurs plans, puis l'axe des 180° entre les deux personnages.
+    h.state_mut().mutate("", |p| {
+        let x = p.floor_mut(f).unwrap();
+        x.cameras.insert(cam, Some(ids[0]));
+        x.cameras.insert(cam2, Some(ids[1]));
+    });
+    h.state_mut().selection = vec![fl.items[0].id, fl.items[1].id];
+    h.state_mut().tab = Tab::Properties;
+    h.run_steps(3);
+    click_label(&mut h, "Définir l'axe des 180° entre ces deux objets");
+    assert_eq!(h.state().project.wrong_side(h.state().project.floor(f).unwrap()), [cam2]);
+    h.state_mut().selection = vec![cam];
+    h.run_steps(3);
+    shot(&mut h, "145-plan-au-sol");
+    // Le numéro de la caméra mène au plan.
+    let n = h.state().project.floor(f).unwrap().items.iter().find(|n| n.id == cam2).unwrap().clone();
+    let badge = h.state().test_screen(f, storycraft_core::floor::badge_at(&n).unwrap());
+    click(&mut h, badge);
+    assert_eq!((h.state().editing(), h.state().active), (None, Some(ids[1])));
+    // Imprimé avant la séquence, seulement si demandé.
+    let p = &h.state().project;
+    let pages: Vec<usize> = (0..p.page_count()).collect();
+    let with = page::export_sent(p, &h.state().assets, &pages, None, &revision::Extras { floors: true, ..Default::default() }, Vec::new()).unwrap();
+    let without = page::export_pdf(p, &h.state().assets).unwrap();
+    assert!(with.len() > without.len());
+    // Un plan au sol vide n'est pas proposé à l'export ; la séquence retirée le laisse sans séquence.
+    let seq = h.state().project.shots[0].seq.unwrap();
+    h.state_mut().mutate("", |p| p.dissolve_sequence(seq));
+    assert!(h.state().project.floor_orphan(h.state().project.floor(f).unwrap()));
+    run(&mut h, Cmd::Undo);
+    assert!(!h.state().project.floor_orphan(h.state().project.floor(f).unwrap()));
+}
+
+#[test]
+fn grille_de_perspective() {
+    let mut h = project();
+    let id = h.state().project.shots[0].id;
+    h.state_mut().tab = Tab::Shot;
+    h.run_steps(3);
+    h.get_by_label("2 points").scroll_to_me();
+    h.run_steps(3);
+    click_label(&mut h, "2 points");
+    let g = h.state().project.shots[0].persp.clone().expect("grille");
+    assert_eq!(g.points.len(), 2);
+    shot(&mut h, "146-perspective");
+    // Déplacer le premier point de fuite, même hors de la case.
+    let vp = h.state().test_screen(id, g.points[0]);
+    drag(&mut h, vp, vp + vec2(30.0, -20.0));
+    let moved = h.state().project.shots[0].persp.as_ref().unwrap().points[0];
+    assert!((moved - g.points[0]).hypot() > 20.0, "{moved:?}");
+    let vp = moved;
+    // Une ligne tirée presque vers un point de fuite s'y aligne.
+    h.state_mut().settings.snap = true;
+    key(&mut h, Key::Backslash);
+    let a = kurbo::Point::new(1200.0, 700.0);
+    let dir = (vp - a).normalize();
+    let b = a + dir * 500.0 + kurbo::Vec2::new(0.0, 6.0);
+    let (pa, pb) = (h.state().test_screen(id, a), h.state().test_screen(id, b));
+    drag(&mut h, pa, pb);
+    let Kind::Path { paths, .. } = &items(&h, 0)[0].kind else { panic!() };
+    let (s, e) = (paths[0].anchors[0].p, paths[0].anchors[1].p);
+    assert!(((e - s).normalize().cross((vp - s).normalize())).abs() < 0.01, "aligné sur la fuyante");
+    // ⌘ suspend le magnétisme.
+    drag_mod(&mut h, pa, pb, Modifiers::COMMAND);
+    let Kind::Path { paths, .. } = &items(&h, 0)[1].kind else { panic!() };
+    let (s, e) = (paths[0].anchors[0].p, paths[0].anchors[1].p);
+    assert!(((e - s).normalize().cross((vp - s).normalize())).abs() > 0.002);
+    // Jamais exportée.
+    let with = export::shot_image(&h.state().project, &h.state().assets, 0, 400.0, export::ImageKind::Png).unwrap();
+    h.state_mut().mutate("", |p| p.shots[0].persp = None);
+    let without = export::shot_image(&h.state().project, &h.state().assets, 0, 400.0, export::ImageKind::Png).unwrap();
+    assert_eq!(with, without);
+    run(&mut h, Cmd::Undo);
+    // Copier la grille vers toute la séquence (ici : tous les plans).
+    h.state_mut().mutate("", |p| {
+        let g = p.shots[0].persp.clone();
+        p.shots[1].persp = g;
+    });
+    assert_eq!(h.state().project.shots[1].persp, h.state().project.shots[0].persp);
+    run(&mut h, Cmd::TogglePerspective);
+    assert!(!h.state().settings.perspective);
+    run(&mut h, Cmd::TogglePerspective);
+}
+
+#[test]
+fn panneaux_modulables() {
+    use crate::docks::Pane;
+    let mut h = project();
+    // Disposition d'origine : la liste à gauche, les panneaux à droite, comme avant.
+    let rect = |h: &H, p: Pane| h.state().dock.find_tab(&p).and_then(|t| h.state().dock.leaf(t.node_path()).ok().map(|l| l.rect)).unwrap();
+    let (list, props) = (rect(&h, Pane::Shots), rect(&h, Pane::Properties));
+    assert!((list.width() - 172.0).abs() < 4.0 && (props.width() - 306.0).abs() < 4.0, "{list:?} {props:?}");
+    // Fermer et rouvrir par le menu Fenêtre.
+    run(&mut h, Cmd::Pane(Pane::Layers));
+    assert!(!h.state().pane_open(Pane::Layers));
+    run(&mut h, Cmd::Pane(Pane::Layers));
+    assert!(h.state().pane_open(Pane::Layers));
+    // Détacher en fenêtre flottante, qui reste dans la fenêtre de l'app.
+    let path = h.state().dock.find_tab(&Pane::Presets).unwrap();
+    h.state_mut().dock.detach_tab(path, egui::Rect::from_min_size(pos2(1300.0, 700.0), vec2(400.0, 500.0)));
+    h.run_steps(4);
+    shot(&mut h, "147-fenetre-flottante");
+    assert!(h.state().pane_open(Pane::Presets));
+    assert!(h.state().dock.iter_surfaces().count() > 1);
+    // La zone de travail reste seule : un panneau déposé dessus va à côté.
+    let ws = h.state().dock.main_surface().find_tab(&Pane::Workspace).unwrap().0;
+    let path = h.state().dock.find_tab(&Pane::Page).unwrap();
+    h.state_mut().dock.remove_tab(path);
+    if let egui_dock::Node::Leaf(l) = &mut h.state_mut().dock.main_surface_mut()[ws] {
+        l.tabs.push(Pane::Page);
+    }
+    h.run_steps(3);
+    let ws = h.state().dock.main_surface().find_tab(&Pane::Workspace).unwrap().0;
+    assert_eq!(h.state().dock.main_surface()[ws].tabs().unwrap(), [Pane::Workspace]);
+    assert!(h.state().pane_open(Pane::Page));
+    // La fenêtre rétrécit : seule la zone de travail perd de la place.
+    run(&mut h, Cmd::Workspace(0));
+    h.set_size(vec2(1200.0, 820.0));
+    h.run_steps(4);
+    let (list2, props2) = (rect(&h, Pane::Shots), rect(&h, Pane::Properties));
+    assert!((list2.width() - list.width()).abs() < 3.0 && (props2.width() - props.width()).abs() < 3.0, "{list2:?} {props2:?}");
+    h.set_size(vec2(1440.0, 900.0));
+    h.run_steps(4);
+    // Espaces de travail : fournis, enregistrés, rétablis.
+    run(&mut h, Cmd::Workspace(1));
+    assert!(h.state().pane_open(Pane::Layers) && !h.state().pane_open(Pane::Page));
+    shot(&mut h, "148-espace-dessin");
+    run(&mut h, Cmd::Pane(Pane::Fields));
+    run(&mut h, Cmd::SaveWorkspace);
+    name_dialog(&mut h, "Le mien");
+    assert_eq!(h.state().space_names().last().map(String::as_str), Some("Le mien"));
+    let k = h.state().space_names().len() - 1;
+    run(&mut h, Cmd::Workspace(0));
+    assert!(!h.state().pane_open(Pane::Fields) || h.state().active_space() == Some(0));
+    run(&mut h, Cmd::Workspace(k));
+    assert!(h.state().pane_open(Pane::Fields));
+    run(&mut h, Cmd::Pane(Pane::Fields));
+    run(&mut h, Cmd::ResetWorkspace);
+    assert!(h.state().pane_open(Pane::Fields), "rétabli tel qu'enregistré");
+    run(&mut h, Cmd::RenameWorkspace);
+    name_dialog(&mut h, "Le nôtre");
+    assert_eq!(h.state().space_names()[k], "Le nôtre");
+    run(&mut h, Cmd::DeleteWorkspace);
+    assert_eq!(h.state().space_names().len(), k);
+    // Gardée d'un lancement à l'autre ; une disposition abîmée revient à celle par défaut.
+    h.state_mut().persist_layout = true;
+    run(&mut h, Cmd::Workspace(2));
+    h.state_mut().save_layout();
+    let file = store::data_dir().join("layout.json");
+    let saved = std::fs::read_to_string(&file).unwrap();
+    h.state_mut().dock = crate::docks::builtin("default");
+    h.state_mut().load_layout();
+    assert_eq!(h.state().active_space(), Some(2));
+    assert!(h.state().pane_open(Pane::Shot) && !h.state().pane_open(Pane::Properties));
+    std::fs::write(&file, saved.replace("\"version\":1", "\"version\":99")).unwrap();
+    h.state_mut().load_layout();
+    assert!(h.state().pane_open(Pane::Properties), "autre version : disposition par défaut");
+    std::fs::write(&file, "{abîmé").unwrap();
+    h.state_mut().load_layout();
+    assert!(h.state().pane_open(Pane::Properties));
+    let _ = std::fs::remove_file(&file);
+    h.state_mut().persist_layout = false;
+    // Panneaux masqués d'un coup, puis revenus.
+    run(&mut h, Cmd::TogglePanels);
+    h.run_steps(2);
+    assert!(!h.state().show_panels);
+    run(&mut h, Cmd::TogglePanels);
+}
+
+#[test]
+fn fichier_d_une_version_plus_recente() {
+    let mut h = project();
+    let dir = home().join("plus-recent");
+    std::fs::create_dir_all(&dir).unwrap();
+    let mut v = serde_json::to_value(&h.state().project).unwrap();
+    v["format"] = 99.into();
+    let mut z = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
+    z.start_file("project.json", zip::write::SimpleFileOptions::default()).unwrap();
+    std::io::Write::write_all(&mut z, v.to_string().as_bytes()).unwrap();
+    let path = dir.join("futur.storycraft");
+    std::fs::write(&path, z.finish().unwrap().into_inner()).unwrap();
+    h.state_mut().open_path(&path);
+    h.run_steps(3);
+    assert!(matches!(h.state().dialogs.last(), Some(Dialog::Newer(t)) if t.contains("plus récente")));
+    shot(&mut h, "149-version-plus-recente");
+    key(&mut h, Key::Escape);
+    assert!(h.state().dialogs.is_empty());
+}

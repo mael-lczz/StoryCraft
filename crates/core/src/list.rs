@@ -282,7 +282,7 @@ pub fn scenes(p: &Project, assets: &Assets, o: &Options) -> Vec<Scene> {
                             let r = Rect::new(*x, y + 4.0, x + t.thumb.0, y + 4.0 + t.thumb.1);
                             s.ops.push(Op::PushClip(r.to_path(0.1)));
                             let m: Affine = frame_affine(r);
-                            for n in &shot.items {
+                            for n in p.drawn(shot).iter() {
                                 n.draw(m, s, assets);
                             }
                             s.ops.push(Op::PopClip);

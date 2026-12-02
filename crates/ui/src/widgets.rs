@@ -4,7 +4,7 @@ use crate::app::StoryApp;
 use crate::state::PickTarget;
 use crate::theme;
 use egui::ecolor::{Hsva, HsvaGamma};
-use egui::{Align2, Color32, CornerRadius, FontId, Response, Sense, Stroke, Ui, Vec2, pos2, vec2};
+use egui::{Align2, Color32, FontId, Response, Sense, Stroke, Ui, Vec2, pos2, vec2};
 use storycraft_core::{Rgba, Status, tr};
 
 pub const SWATCHES: [Rgba; 12] = [
@@ -323,30 +323,6 @@ pub fn suggest(ui: &mut Ui, id: egui::Id, text: &mut String, options: &[String],
 }
 
 /// Onglets d'un panneau, dans le style de la suite.
-pub fn tabs<T: PartialEq + Copy>(ui: &mut Ui, cur: &mut T, items: &[(T, &str)]) {
-    ui.horizontal(|ui| {
-        ui.spacing_mut().item_spacing.x = 2.0;
-        for (t, label) in items {
-            let on = cur == t;
-            let font = if on { theme::semibold(12.5) } else { FontId::proportional(12.5) };
-            let g = ui.painter().layout_no_wrap(label.to_string(), font, if on { theme::text() } else { theme::faint() });
-            let (r, resp) = ui.allocate_exact_size(vec2(g.size().x + 16.0, 26.0), Sense::click());
-            if on {
-                ui.painter().rect_filled(r, CornerRadius::same(5), theme::control());
-            } else if resp.hovered() {
-                ui.painter().rect_filled(r, CornerRadius::same(5), theme::hover());
-            }
-            ui.painter().galley(r.center() - g.size() / 2.0, g, theme::text());
-            let l = label.to_string();
-            resp.widget_info(|| egui::WidgetInfo::selected(egui::Role::Tab, true, on, &l));
-            if resp.clicked() {
-                *cur = *t;
-            }
-        }
-    });
-    divider(ui);
-}
-
 pub fn text_in(ui: &Ui, r: egui::Rect, t: &str, size: f32, color: Color32, align: Align2) {
     text_rows(ui, r, t, size, color, align, 1);
 }

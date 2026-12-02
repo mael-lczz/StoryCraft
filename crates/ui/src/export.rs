@@ -68,6 +68,15 @@ impl StoryApp {
                 }
                 if a.list.is_none() {
                     ok = self.pages_choice(ui, &mut a.pages);
+                    let floors = self.project.floor_pages().len();
+                    if floors > 0 {
+                        let mut on = self.settings.print_floors;
+                        let label = tn!(floors, "Plan au sol avant sa séquence ({n})", "Plans au sol avant leur séquence ({n})");
+                        if ui.checkbox(&mut on, label).changed() {
+                            self.settings.print_floors = on;
+                            let _ = self.settings.save();
+                        }
+                    }
                     divider(ui);
                     self.send_options(ui, &mut a.send);
                     ok &= a.send.as_ref().is_none_or(|s| !s.name.trim().is_empty());
@@ -324,10 +333,8 @@ impl StoryApp {
     pub fn export_pdf_to(&mut self, p: &Path, pages: &str, present: Option<page::Presentation>) -> bool {
         self.finish_edits();
         let Some(list) = export::parse_pages(pages, self.project.page_count()) else { return false };
-        let data = match &present {
-            Some(o) => page::export_presentation(&self.project, &self.assets, &list, o),
-            None => page::export_pdf_pages(&self.project, &self.assets, &list),
-        };
+        let x = revision::Extras { floors: self.settings.print_floors, ..Default::default() };
+        let data = page::export_sent(&self.project, &self.assets, &list, present.as_ref(), &x, Vec::new());
         let res = data.and_then(|b| store::write_atomic(p, &b));
         self.exported(p, res, tn!(list.len(), "PDF exporté : {n} page.", "PDF exporté : {n} pages."))
     }

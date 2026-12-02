@@ -123,10 +123,10 @@ fn fichiers_invalides_refuses_sans_panique() {
     let mut v = serde_json::to_value(&p).unwrap();
     v["format"] = 99.into();
     let e = decode(&zip_with(&[("project.json", v.to_string().as_bytes())])).err().unwrap();
-    assert!(e.contains("plus récente"), "{e}");
+    assert!(e.contains("plus récente") && store::is_newer(&e), "{e}");
     // Une version future dont la structure a changé est reconnue aussi.
-    let e = decode(&zip_with(&[("project.json", br#"{"format": 5, "autre": true}"#)])).err().unwrap();
-    assert!(e.contains("plus récente"), "{e}");
+    let e = decode(&zip_with(&[("project.json", br#"{"format": 6, "autre": true}"#)])).err().unwrap();
+    assert!(e.contains("plus récente") && store::is_newer(&e), "{e}");
     // Image illisible dans l'archive.
     let json = serde_json::to_vec(&p).unwrap();
     assert!(decode(&zip_with(&[("project.json", &json), ("images/abc.png", b"rien")])).is_err());
@@ -598,4 +598,99 @@ fn historique_de_la_version_3() {
     assert_eq!(b.1.versions.len(), 2, "sans doublon");
     clear_legacy(&path);
     assert!(!dir.exists());
+}
+
+/// Un vrai fichier, écrit par la V0.4 : planning, durées visées, historique et révision compris.
+#[test]
+fn projet_de_la_version_4() {
+    let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/temoins");
+    let (p, a) = load(&dir.join("v0.4.storycraft")).unwrap();
+    assert_eq!((p.format, p.title.as_str(), p.setup.page, p.setup.per_page), (FORMAT_VERSION, "Témoin V0.4", PageFormat::A3, 4));
+    assert_eq!((p.target_seconds(), p.voice_rate, p.sequences[0].name.as_str()), (Some(90.0), 180, "Cuisine"));
+    assert_eq!(p.sequence_target(p.sequences[0].id), Some(12.0));
+    assert_eq!((p.days.len(), p.days[0].shots.len(), p.shots[0].place.as_str()), (1, 3, "Studio B"));
+    assert_eq!((p.shots[2].status, p.shots[1].value("voix")), (Status::Approved, "Bonjour, [sourire] tout le monde."));
+    assert!(p.masters.is_empty() && p.floors.is_empty() && p.shots.iter().all(|s| s.masters.is_empty() && s.persp.is_none()));
+    assert!(p.used_assets().iter().all(|k| a.get(k).is_some()) && p.used_assets().len() == 1);
+    assert_eq!((a.1.versions.len(), a.1.revisions.len()), (2, 1));
+    assert_eq!(a.1.revisions[0].name, "V1");
+    let (q, b) = decode(&encode(&p, &a).unwrap()).unwrap();
+    assert_eq!((&q, &b.1), (&p, &a.1));
+    assert!(page::export_pdf(&p, &a).unwrap().starts_with(b"%PDF"));
+}
+
+/// Format 5 : gabarits, plans au sol et grilles de perspective passent par le fichier, et un fichier
+/// retouché se répare.
+#[test]
+fn format_5() {
+    let (mut p, a) = rich();
+    let key = p.used_assets()[0].clone();
+    let img = p.shots[0].items[0].clone();
+    let m = p.add_master("Décor", vec![img, Node::path("Sol", rect_path(Rect::new(0.0, 600.0, 1600.0, 700.0)), Style::default())]);
+    let b = p.add_master("Perso", vec![end_frame(Rect::new(10.0, 10.0, 500.0, 300.0))]);
+    p.master_mut(b).unwrap().base = Some(m);
+    let ids: Vec<u64> = p.shots.iter().map(|s| s.id).collect();
+    p.apply_master(b, &ids[..2]);
+    p.shots[1].masters[0].scale = 1.5;
+    p.shots[1].masters[0].flip = true;
+    let node = p.master(m).unwrap().items[1].id;
+    p.release(ids[1], b, node).unwrap();
+    p.shots[0].persp = Some(Perspective::new(2, p.frame_rect()));
+    let f = p.ensure_floor(None);
+    let mut cam = vec![Node::path("Caméra", rect_path(Rect::new(10.0, 10.0, 50.0, 50.0)), Style::default())];
+    p.refresh_ids(&mut cam);
+    let cam_id = cam[0].id;
+    p.floor_mut(f).unwrap().items = cam;
+    p.floor_mut(f).unwrap().cameras.insert(cam_id, Some(ids[0]));
+    p.shots[0].items.clear();
+    // L'image n'est plus que dans le gabarit : elle reste dans le fichier.
+    assert!(p.used_assets().contains(&key));
+    let (q, b2) = decode(&encode(&p, &a).unwrap()).unwrap();
+    assert_eq!(q, p);
+    assert!(b2.get(&key).is_some());
+    assert!(q.next_id > cam_id);
+    // Le gabarit se dessine dans le PDF et dans les images.
+    let plain = { let mut x = p.clone(); x.shots.iter_mut().for_each(|s| s.masters.clear()); x };
+    assert_ne!(export::shot_image(&p, &a, 0, 200.0, export::ImageKind::Png).unwrap(), export::shot_image(&plain, &a, 0, 200.0, export::ImageKind::Png).unwrap());
+    // Fichier retouché : gabarit inconnu, boucle, doublons, grille et placement abîmés.
+    let mut v = serde_json::to_value(&p).unwrap();
+    v["shots"][0]["masters"].as_array_mut().unwrap().push(serde_json::json!({"master": 424242}));
+    v["shots"][0]["masters"].as_array_mut().unwrap().push(serde_json::json!({"master": b}));
+    v["masters"][0]["base"] = b.into();
+    v["shots"][0]["persp"]["points"] = serde_json::json!([]);
+    v["shots"][1]["masters"][0]["scale"] = (-3.0).into();
+    let (r, _) = decode(&zip_with(&[("project.json", v.to_string().as_bytes())])).unwrap();
+    assert_eq!(r.shots[0].masters.len(), 1);
+    assert!(r.masters.iter().filter(|x| x.base.is_some()).count() <= 1, "plus de boucle");
+    assert_eq!(r.shots[0].persp.as_ref().unwrap().points.len(), 1);
+    assert_eq!(r.shots[1].masters[0].scale, 1.0);
+}
+
+/// Copier des plans dans un autre projet emporte leurs gabarits, sans doublon.
+#[test]
+fn plans_copies_avec_gabarits() {
+    let mut src = Project::create(Setup::default(), Lang::FR, 3);
+    let m = src.add_master("Décor", vec![Node::path("Sol", rect_path(Rect::new(0.0, 600.0, 1600.0, 700.0)), Style::default())]);
+    let unused = src.add_master("Inutile", Vec::new());
+    let ids: Vec<u64> = src.shots.iter().map(|s| s.id).collect();
+    src.apply_master(m, &ids);
+    let node = src.master(m).unwrap().items[0].id;
+    src.release(ids[0], m, node);
+    let part = import::extract(&src, &ids[..2]);
+    assert_eq!(part.masters.iter().map(|x| x.id).collect::<Vec<_>>(), [m]);
+    assert!(part.master(unused).is_none());
+    let mut dst = Project::create(Setup::default(), Lang::FR, 1);
+    dst.shots[0].duree = "2".into();
+    let mut a = Assets::default();
+    import::paste(&mut dst, &mut a, &part, &Assets::default(), 1);
+    import::paste(&mut dst, &mut a, &part, &Assets::default(), 1);
+    assert_eq!(dst.masters.len(), 1, "sans doublon");
+    let dm = dst.masters[0].id;
+    assert!(dst.shots[1..].iter().all(|s| s.masters.len() == 1 && s.masters[0].master == dm));
+    // La copie libérée reste liée à l'objet du gabarit.
+    let copied = &dst.shots[1];
+    let (orig, local) = copied.masters[0].released.iter().next().map(|(k, v)| (*k, *v)).unwrap();
+    assert_eq!(orig, dst.masters[0].items[0].id);
+    assert!(copied.items.iter().any(|n| n.id == local));
+    assert_eq!(dst.drawn(&dst.shots[2]).len(), 1);
 }

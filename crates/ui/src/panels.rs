@@ -5,7 +5,7 @@ use crate::commands::Cmd;
 use crate::state::*;
 use crate::theme;
 use crate::widgets::*;
-use egui::{Align2, Color32, CursorIcon, DragValue, Frame, Margin, Panel, RichText, ScrollArea, Sense, Stroke, TextureOptions, Ui, pos2, vec2};
+use egui::{Align2, Color32, CursorIcon, DragValue, Frame, Margin, RichText, ScrollArea, Sense, Stroke, TextureOptions, Ui, pos2, vec2};
 use kurbo::{Affine, Rect};
 use storycraft_core::page::Slot;
 use storycraft_core::*;
@@ -32,44 +32,10 @@ pub fn lang_combo(ui: &mut Ui, id: &str, current: Lang) -> Option<Lang> {
     pick
 }
 
-fn card() -> Frame {
-    Frame::new().fill(theme::panel()).inner_margin(Margin::symmetric(10, 6))
-}
-
 impl StoryApp {
-    pub fn right_dock(&mut self, ui: &mut Ui) {
-        Panel::right("dock").default_size(306.0).size_range(280.0..=460.0).resizable(true).frame(Frame::new().fill(theme::border())).show(ui, |ui| {
-            let h = ui.available_height();
-            Panel::top("dock-upper").default_size(h * 0.5).size_range(150.0..=(h - 140.0).max(160.0)).resizable(true).frame(card()).show(ui, |ui| {
-                let mut tab = self.tab;
-                tabs(ui, &mut tab, &[(Tab::Properties, tr("Propriétés")), (Tab::Shot, tr("Plan")), (Tab::Page, tr("Page")), (Tab::Fields, tr("Champs"))]);
-                self.tab = tab;
-                ScrollArea::vertical().id_salt(("upper", tab as u8)).auto_shrink(false).show(ui, |ui| {
-                    ui.set_width(ui.available_width() - 4.0);
-                    match self.tab {
-                        Tab::Properties => self.properties(ui),
-                        Tab::Shot => self.shot_panel(ui),
-                        Tab::Page => self.page_panel(ui),
-                        Tab::Fields => self.fields_panel(ui),
-                    }
-                    ui.add_space(10.0);
-                });
-            });
-            egui::CentralPanel::default().frame(card()).show(ui, |ui| {
-                let mut tab = self.lower;
-                tabs(ui, &mut tab, &[(LowerTab::Presets, tr("Presets")), (LowerTab::Layers, tr("Calques"))]);
-                self.lower = tab;
-                match tab {
-                    LowerTab::Presets => self.presets_panel(ui),
-                    LowerTab::Layers => self.layers_panel(ui),
-                }
-            });
-        });
-    }
-
     // --- Propriétés ------------------------------------------------------------------------------
 
-    fn properties(&mut self, ui: &mut Ui) {
+    pub(crate) fn properties(&mut self, ui: &mut Ui) {
         let n = self.selection.len();
         let title = match n {
             0 => tr("Rien de sélectionné").to_string(),
@@ -84,9 +50,13 @@ impl StoryApp {
             faint(ui, tr("Le style choisi ici s'applique aux prochains objets."));
         }
         self.appearance_props(ui);
+        if self.editing_floor().is_some() {
+            self.floor_props(ui);
+        }
         if n == 0 {
             return;
         }
+        self.released_props(ui);
         self.text_props(ui);
         let image = self.selected_image();
         if image.is_some() {
@@ -363,7 +333,7 @@ impl StoryApp {
 
     // --- Page ------------------------------------------------------------------------------------
 
-    fn page_panel(&mut self, ui: &mut Ui) {
+    pub(crate) fn page_panel(&mut self, ui: &mut Ui) {
         let ctx = ui.ctx().clone();
         section(ui, tr("Titre du projet"));
         let mut t = self.project.title.clone();
@@ -486,7 +456,7 @@ impl StoryApp {
 
     // --- Champs ----------------------------------------------------------------------------------
 
-    fn fields_panel(&mut self, ui: &mut Ui) {
+    pub(crate) fn fields_panel(&mut self, ui: &mut Ui) {
         for (place, title) in [(Place::Below, tr("Sous l'image")), (Place::Technical, tr("Techniques"))] {
             section(ui, title);
             let list: Vec<usize> = self.project.setup.fields.iter().enumerate().filter(|(_, f)| f.place == place).map(|(i, _)| i).collect();
@@ -628,7 +598,7 @@ impl StoryApp {
 
     // --- Presets ---------------------------------------------------------------------------------
 
-    fn presets_panel(&mut self, ui: &mut Ui) {
+    pub(crate) fn presets_panel(&mut self, ui: &mut Ui) {
         self.presets.rect = ui.max_rect();
         let lib = presets::library();
         let mine = presets::CATEGORIES.len();
@@ -768,7 +738,7 @@ impl StoryApp {
 
     pub fn insert_preset_centered(&mut self, r: &PresetRef) {
         let Some(shot) = self.active.or(self.project.shots.first().map(|s| s.id)) else { return };
-        let c = self.project.frame_rect().center();
+        let c = self.project.board_rect(shot).center();
         self.drop_preset(r, shot, c);
     }
 
@@ -805,15 +775,23 @@ impl StoryApp {
 
     // --- Calques ---------------------------------------------------------------------------------
 
-    fn layers_panel(&mut self, ui: &mut Ui) {
-        let Some(i) = self.active_index() else {
-            faint(ui, tr("Sélectionne un plan."));
-            return;
+    pub(crate) fn layers_panel(&mut self, ui: &mut Ui) {
+        let title = match (self.editing(), self.active_index()) {
+            (Some(id), _) => self.board_title(id),
+            (None, Some(i)) => tf!("Plan {n}", n = self.project.shot_number(i)),
+            (None, None) => {
+                faint(ui, tr("Sélectionne un plan."));
+                return;
+            }
         };
-        faint(ui, &tf!("Plan {n}", n = self.project.shot_number(i)));
-        let items = self.project.shots[i].items.clone();
+        faint(ui, &title);
+        let items = self.board().cloned().unwrap_or_default();
+        let under = self.active_shot().map_or(0, |s| self.project.under(s).len());
+        if under > 0 {
+            faint(ui, &tn!(under, "+ {n} objet de gabarit, dessous", "+ {n} objets de gabarit, dessous"));
+        }
         if items.is_empty() {
-            faint(ui, tr("Ce plan est vide."));
+            faint(ui, if self.editing().is_some() { tr("Rien de dessiné pour l'instant.") } else { tr("Ce plan est vide.") });
             return;
         }
         ScrollArea::vertical().id_salt("layers").auto_shrink(false).show(ui, |ui| {
@@ -901,11 +879,11 @@ impl StoryApp {
                     let (from, target) = (*from, n.id);
                     if let Some(a) = self.active {
                         self.mutate("", |p| {
-                            let Some(s) = p.shot_mut(a) else { return };
-                            let Some(i) = s.items.iter().position(|n| n.id == from) else { return };
-                            let x = s.items.remove(i);
-                            let t = s.items.iter().position(|n| n.id == target).unwrap_or(0);
-                            s.items.insert(if above { t + 1 } else { t }, x);
+                            let Some(s) = p.board_mut(a) else { return };
+                            let Some(i) = s.iter().position(|n| n.id == from) else { return };
+                            let x = s.remove(i);
+                            let t = s.iter().position(|n| n.id == target).unwrap_or(0);
+                            s.insert(if above { t + 1 } else { t }, x);
                         });
                     }
                 }
@@ -919,7 +897,7 @@ impl StoryApp {
     fn edit_node(&mut self, id: NodeId, f: impl FnOnce(&mut Node)) {
         let Some(a) = self.active else { return };
         self.mutate("", |p| {
-            if let Some(n) = p.shot_mut(a).and_then(|s| find_mut(&mut s.items, id)) {
+            if let Some(n) = p.board_mut(a).and_then(|s| find_mut(s, id)) {
                 f(n);
             }
         });

@@ -43,12 +43,23 @@ impl StoryApp {
             Spot::Place(id) => format!("{} · {}", shot(id), tr("Lieu de tournage")),
             Spot::Day(id) => self.project.days.iter().position(|d| d.id == *id).map_or(String::new(), |k| tf!("Jour {n}", n = k + 1)),
             Spot::Drawn(id, _) => format!("{} · {}", shot(id), tr("Texte dessiné")),
+            Spot::Master(id, _) => {
+                let name = self.project.master(*id).map(|m| m.name.clone()).unwrap_or_default();
+                format!("{} · {}", tf!("Gabarit « {nom} »", nom = name), tr("Texte dessiné"))
+            }
+            Spot::Floor(id, _) => self.project.floor(*id).map(|f| self.project.floor_title(f, i18n::ui())).unwrap_or_default(),
         }
     }
 
     /// Montre une occurrence.
     fn go_to(&mut self, h: &Hit) {
+        if let Spot::Master(id, node) | Spot::Floor(id, node) = h.spot {
+            self.edit_board(id);
+            self.selection = vec![node];
+            return;
+        }
         let Some(id) = h.spot.shot() else { return };
+        self.leave_board();
         self.activate(Some(id));
         self.reveal_shot(id);
         if let Spot::Drawn(_, node) = h.spot {

@@ -95,6 +95,20 @@ pub enum Cmd {
     SaveClean,
     TogglePanels,
     ToggleShots,
+    /// Panneau à ouvrir ou fermer.
+    Pane(crate::docks::Pane),
+    /// Espace de travail (fournis d'abord).
+    Workspace(usize),
+    SaveWorkspace,
+    RenameWorkspace,
+    DeleteWorkspace,
+    ResetWorkspace,
+    /// Plan au sol de la séquence du plan actif.
+    FloorPlan,
+    /// Retour aux pages depuis un gabarit ou un plan au sol.
+    LeaveBoard,
+    NewMaster,
+    TogglePerspective,
     Tool(Tool),
     CheckUpdates,
     Shortcuts,
@@ -252,6 +266,9 @@ pub fn default_shortcut(cmd: &Cmd) -> Option<KeyboardShortcut> {
         Cmd::ToggleSchedule => (CMD_ALT, Key::P),
         Cmd::ToggleGhost => (CMD_ALT, Key::F),
         Cmd::Guide(Guide::Thirds) => (CMD_ALT, Key::T),
+        Cmd::Workspace(k @ 0..=3) => (CMD_ALT, [Key::Num1, Key::Num2, Key::Num3, Key::Num4][*k]),
+        Cmd::FloorPlan => (CMD_ALT, Key::B),
+        Cmd::TogglePerspective => (CMD_ALT, Key::R),
         Cmd::Tool(t) => (Modifiers::NONE, t.key()),
         _ => return None,
     };
@@ -294,7 +311,10 @@ pub fn bindable() -> Vec<Cmd> {
         Cmd::ImportCsv, Cmd::ImportShots, Cmd::ImportPresets, Cmd::PresetsFolder, Cmd::Check, Cmd::Revisions, Cmd::SaveClean, Cmd::ToggleChanges, Cmd::Versions, Cmd::SaveVersion, Cmd::ToggleAutosave, Cmd::Crop, Cmd::FillFrame, Cmd::FitFrame,
         Cmd::DeleteShot, Cmd::ShotUp, Cmd::ShotDown, Cmd::SelectAllShots, Cmd::DissolveSequence, Cmd::AutoNumber, Cmd::Fields, Cmd::SaveTemplate,
         Cmd::TogglePanels, Cmd::ToggleShots, Cmd::Shortcuts, Cmd::Agents,
+        Cmd::SaveWorkspace, Cmd::ResetWorkspace, Cmd::NewMaster, Cmd::LeaveBoard,
     ]);
+    v.extend(crate::docks::Pane::PANELS.into_iter().map(Cmd::Pane));
+    v.extend((0..9).map(Cmd::Workspace));
     v
 }
 
@@ -305,6 +325,7 @@ pub const WITH_SHORTCUT: &[Cmd] = &[
     Cmd::ToFront, Cmd::Forward, Cmd::ToBack, Cmd::Backward, Cmd::FlipH, Cmd::FlipV, Cmd::RotateMinus90, Cmd::Rotate90,
     Cmd::SavePreset, Cmd::AddShot, Cmd::DuplicateShot, Cmd::NewSequence, Cmd::CopyShots, Cmd::PasteShots, Cmd::ImportImages, Cmd::Find,
     Cmd::ToggleGrid, Cmd::ToggleSchedule, Cmd::ToggleGhost, Cmd::Guide(Guide::Thirds), Cmd::ToggleSnap, Cmd::ZoomIn, Cmd::ZoomOut, Cmd::ZoomFit, Cmd::Zoom100,
+    Cmd::FloorPlan, Cmd::TogglePerspective,
 ];
 
 pub fn label(cmd: &Cmd) -> &'static str {
@@ -405,6 +426,16 @@ pub fn label(cmd: &Cmd) -> &'static str {
         Cmd::ToggleSnap => tr("Magnétisme"),
         Cmd::TogglePanels => tr("Panneaux"),
         Cmd::ToggleShots => tr("Liste des plans"),
+        Cmd::Pane(p) => p.title(),
+        Cmd::Workspace(k) => numbered(&storycraft_core::tf!("Espace de travail {n}", n = k + 1)),
+        Cmd::SaveWorkspace => tr("Enregistrer l'espace de travail…"),
+        Cmd::RenameWorkspace => tr("Renommer l'espace de travail…"),
+        Cmd::DeleteWorkspace => tr("Supprimer l'espace de travail"),
+        Cmd::ResetWorkspace => tr("Rétablir l'espace de travail"),
+        Cmd::FloorPlan => tr("Plan au sol"),
+        Cmd::LeaveBoard => tr("Revenir aux pages"),
+        Cmd::NewMaster => tr("Nouveau gabarit…"),
+        Cmd::TogglePerspective => tr("Grilles de perspective"),
         Cmd::Shortcuts => tr("Raccourcis clavier…"),
         Cmd::Agents => tr("Agents IA…"),
         Cmd::About => tr("À propos de StoryCraft"),
@@ -422,7 +453,15 @@ pub struct MenuState {
     pub ratio: Ratio,
     pub per_page: u8,
     pub panels: bool,
-    pub shots: bool,
+    /// Panneaux ouverts.
+    pub panes: Vec<crate::docks::Pane>,
+    /// Espaces de travail, celui choisi, et combien sont enregistrés par l'utilisateur.
+    pub spaces: Vec<String>,
+    pub space: Option<usize>,
+    pub user_spaces: usize,
+    /// Un gabarit ou un plan au sol est ouvert.
+    pub editing: bool,
+    pub perspective: bool,
     pub snap: bool,
     pub lang: Lang,
     pub page: PageFormat,
@@ -445,6 +484,7 @@ pub enum Top {
     Shot,
     Page,
     View,
+    Window,
     Help,
 }
 
@@ -456,6 +496,18 @@ pub const ALIGN: [Cmd; 6] = [
     Cmd::Align(None, Some(0.5)),
     Cmd::Align(None, Some(1.0)),
 ];
+
+/// Libellé fabriqué, gardé pour toute la durée de l'app (une fois par texte).
+fn numbered(t: &str) -> &'static str {
+    static SEEN: std::sync::Mutex<Vec<&'static str>> = std::sync::Mutex::new(Vec::new());
+    let mut seen = SEEN.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some(s) = seen.iter().find(|s| **s == t) {
+        return s;
+    }
+    let s: &'static str = Box::leak(t.to_string().into_boxed_str());
+    seen.push(s);
+    s
+}
 
 pub fn cases(n: u8) -> String {
     tn!(n as usize, "{n} case", "{n} cases")
@@ -558,6 +610,8 @@ pub fn menus(st: &MenuState) -> Vec<(Top, &'static str, Vec<Entry>)> {
                 Sep,
                 i(Cmd::SavePreset),
                 i(Cmd::PresetsFolder),
+                Sep,
+                i(Cmd::NewMaster),
             ],
         ),
         (
@@ -616,12 +670,28 @@ pub fn menus(st: &MenuState) -> Vec<(Top, &'static str, Vec<Entry>)> {
                 Sep,
                 Entry::Sub(tr("Repères de composition").into(), Guide::ALL.into_iter().map(|g| chk(Cmd::Guide(g), g.on(st.guides))).collect()),
                 chk(Cmd::ToggleGhost, st.ghost),
+                chk(Cmd::TogglePerspective, st.perspective),
                 chk(Cmd::ToggleSnap, st.snap),
                 Sep,
-                chk(Cmd::ToggleShots, st.shots),
-                chk(Cmd::TogglePanels, st.panels),
+                i(Cmd::FloorPlan),
+                i(Cmd::LeaveBoard),
             ],
         ),
+        (Top::Window, tr("Fenêtre"), {
+            let mut v: Vec<Entry> = crate::docks::Pane::PANELS.into_iter().map(|p| chk(Cmd::Pane(p), st.panes.contains(&p))).collect();
+            v.push(chk(Cmd::TogglePanels, st.panels));
+            v.push(Sep);
+            let mut spaces: Vec<Entry> = st.spaces.iter().enumerate().map(|(k, n)| named(n.clone(), Cmd::Workspace(k), Some(st.space == Some(k)))).collect();
+            spaces.push(Sep);
+            spaces.push(i(Cmd::SaveWorkspace));
+            if st.space.is_some_and(|k| k >= st.spaces.len() - st.user_spaces) {
+                spaces.push(i(Cmd::RenameWorkspace));
+                spaces.push(i(Cmd::DeleteWorkspace));
+            }
+            spaces.push(i(Cmd::ResetWorkspace));
+            v.push(Entry::Sub(tr("Espaces de travail").into(), spaces));
+            v
+        }),
         (Top::Help, tr("Aide"), vec![i(Cmd::Agents), Sep, i(Cmd::Shortcuts), i(Cmd::CheckUpdates), i(Cmd::About)]),
     ]
 }

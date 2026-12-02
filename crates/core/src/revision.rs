@@ -85,10 +85,11 @@ impl Diff {
     }
 }
 
-/// Ce qui diffère entre deux états d'un plan. Le statut et le planning ne comptent pas.
-pub fn parts(old: &Shot, new: &Shot) -> Vec<Part> {
+/// Ce qui diffère entre deux états d'un plan (`a` dans le projet `pa`, `b` dans `pb`). Le statut et le
+/// planning ne comptent pas ; un gabarit modifié change le dessin de ses plans.
+pub fn parts(pa: &Project, old: &Shot, pb: &Project, new: &Shot) -> Vec<Part> {
     let mut out = Vec::new();
-    if old.items != new.items {
+    if pa.drawn(old) != pb.drawn(new) {
         out.push(Part::Drawing);
     }
     if old.num != new.num {
@@ -143,7 +144,7 @@ pub fn diff(old: &Project, new: &Project) -> Diff {
             out.shots.push(Change { shot: s.id, kind: Kind::New, parts: Vec::new() });
             continue;
         };
-        let parts = parts(o, s);
+        let parts = parts(old, o, new, s);
         let moved = !still.contains(&s.id) || (seq(s) != seq(o) && s.seq.is_none_or(|q| known.contains(&q)));
         if !parts.is_empty() || moved {
             out.shots.push(Change { shot: s.id, kind: if parts.is_empty() { Kind::Moved } else { Kind::Changed }, parts });
@@ -159,6 +160,8 @@ pub struct Extras {
     /// « V2 · 1er décembre 2026 », au bas des pages.
     pub label: Option<String>,
     pub marks: HashMap<u64, Kind>,
+    /// Plans au sol imprimés avant les plans de leur séquence.
+    pub floors: bool,
 }
 
 /// « V2 · 1er décembre 2026 ».

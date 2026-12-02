@@ -23,6 +23,7 @@ Les outils agissent en direct dans l'app, sous les yeux de l'utilisateur ; elle 
 Démarche conseillée : get_project ou new_project ; add_shots avec tous les plans d'un coup (durée, champs, séquence) ; list_presets puis draw pour composer chaque case avec des personnages, flèches et décors ; render pour vérifier le résultat, check_project pour relever les oublis ; save_project et export_pdf si l'utilisateur le demande. \
 Dans une case, x va de 0 à 1600 vers la droite et y de 0 à frame_height (donné par get_project, 900 en 16:9) vers le bas. \
 Un plan se désigne par shot_id (stable), pas par son numéro affiché. \
+Un décor ou un personnage commun à plusieurs plans se dessine une fois dans un gabarit (add_master, puis draw et apply_master) ; floor_plan donne la vue de dessus d'une séquence. \
 Le projet peut contenir du travail de l'utilisateur : ne supprime et n'écrase que ce qui est demandé.")
 }
 

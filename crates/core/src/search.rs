@@ -26,6 +26,10 @@ pub enum Spot {
     Day(u64),
     /// Texte dessiné dans une case.
     Drawn(u64, NodeId),
+    /// Texte dessiné dans un gabarit.
+    Master(u64, NodeId),
+    /// Texte dessiné dans un plan au sol.
+    Floor(u64, NodeId),
 }
 
 impl Spot {
@@ -110,23 +114,35 @@ fn each(p: &mut Project, f: &mut dyn FnMut(Spot, &mut String)) {
         }
         let shot = s.id;
         for n in &mut s.items {
-            drawn(n, shot, f);
+            drawn(n, &|id| Spot::Drawn(shot, id), f);
         }
     }
     for d in &mut p.days {
         f(Spot::Day(d.id), &mut d.name);
     }
+    for m in &mut p.masters {
+        let master = m.id;
+        for n in &mut m.items {
+            drawn(n, &|id| Spot::Master(master, id), f);
+        }
+    }
+    for fl in &mut p.floors {
+        let floor = fl.id;
+        for n in &mut fl.items {
+            drawn(n, &|id| Spot::Floor(floor, id), f);
+        }
+    }
 }
 
 /// Textes dessinés, sauf ceux d'objets verrouillés.
-fn drawn(n: &mut Node, shot: u64, f: &mut dyn FnMut(Spot, &mut String)) {
+fn drawn(n: &mut Node, spot: &dyn Fn(NodeId) -> Spot, f: &mut dyn FnMut(Spot, &mut String)) {
     if n.locked {
         return;
     }
     let id = n.id;
     match &mut n.kind {
-        Kind::Text(t) => f(Spot::Drawn(shot, id), &mut t.text),
-        Kind::Group { children } => children.iter_mut().for_each(|c| drawn(c, shot, f)),
+        Kind::Text(t) => f(spot(id), &mut t.text),
+        Kind::Group { children } => children.iter_mut().for_each(|c| drawn(c, spot, f)),
         _ => {}
     }
 }

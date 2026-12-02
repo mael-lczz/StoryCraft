@@ -23,6 +23,8 @@ enum Act {
     Revision(crate::revisions::RevisionAct),
     GoTo(storycraft_core::check::Issue),
     ImportShots,
+    DeleteMaster(u64, storycraft_core::Unlink),
+    CheckUpdates,
 }
 
 pub fn primary(ui: &mut Ui, label: &str) -> bool {
@@ -200,6 +202,41 @@ impl StoryApp {
                         }
                     });
                 }
+                Dialog::DeleteMaster(id) => {
+                    let id = *id;
+                    let name = self.project.master(id).map(|m| m.name.clone()).unwrap_or_default();
+                    let n = self.project.master_users(id).len();
+                    ui.heading(tf!("Supprimer le gabarit « {nom} » ?", nom = name));
+                    ui.label(storycraft_core::tn!(n, "{n} plan l'utilise. Ses objets peuvent quitter ce plan, ou y rester comme objets ordinaires.", "{n} plans l'utilisent. Ses objets peuvent quitter ces plans, ou y rester comme objets ordinaires."));
+                    if self.project.masters.iter().any(|m| m.base == Some(id)) {
+                        faint(ui, tr("Les gabarits basés sur lui suivent le même choix."));
+                    }
+                    buttons(ui, &mut |ui| {
+                        if primary(ui, tr("Laisser les objets")) || enter {
+                            act = Some(Act::DeleteMaster(id, storycraft_core::Unlink::Detach));
+                        }
+                        if ui.button(tr("Retirer les objets")).clicked() {
+                            act = Some(Act::DeleteMaster(id, storycraft_core::Unlink::Remove));
+                        }
+                        if ui.button(tr("Annuler")).clicked() {
+                            act = Some(Act::Close);
+                        }
+                    });
+                }
+                Dialog::Newer(text) => {
+                    ui.heading(tr("Projet d'une version plus récente"));
+                    ui.label(text.as_str());
+                    ui.add_space(4.0);
+                    faint(ui, &tf!("Cette app est la version {v}. La mise à jour ne change rien à tes projets.", v = env!("CARGO_PKG_VERSION")));
+                    buttons(ui, &mut |ui| {
+                        if primary(ui, tr("Rechercher la mise à jour")) || enter {
+                            act = Some(Act::CheckUpdates);
+                        }
+                        if ui.button(tr("Fermer")).clicked() {
+                            act = Some(Act::Close);
+                        }
+                    });
+                }
                 Dialog::About => {
                     ui.vertical_centered(|ui| {
                         let brand = self.icons.brand(ui.ctx());
@@ -293,7 +330,7 @@ impl StoryApp {
             Some(Act::Name(NameWhat::Sequence, n)) => {
                 let ids = self.selected_shots();
                 self.mutate("", |p| p.make_sequence(&ids, &n));
-                self.show_shots = true;
+                self.show_pane(crate::docks::Pane::Shots);
             }
             Some(Act::Name(NameWhat::Target(id), t)) => self.mutate("", |p| p.sequence_mut(id).into_iter().for_each(|s| s.target = t.clone())),
             Some(Act::Confirm(ConfirmWhat::DeleteFolder(f))) => self.delete_preset_folder(&f),
@@ -336,6 +373,12 @@ impl StoryApp {
                 });
             }
             Some(Act::New(p)) => self.guard(After::New(p)),
+            Some(Act::DeleteMaster(id, how)) => self.delete_master(id, how),
+            Some(Act::CheckUpdates) => self.check_updates(ctx, true),
+            Some(Act::Name(NameWhat::NewMaster(sel), n)) => self.new_master(n, sel),
+            Some(Act::Name(NameWhat::RenameMaster(id), n)) => self.mutate("", |p| p.master_mut(id).into_iter().for_each(|m| m.name = n.clone())),
+            Some(Act::Name(NameWhat::Workspace, n)) => self.save_workspace(n),
+            Some(Act::Name(NameWhat::RenameWorkspace(i), n)) => self.rename_workspace(i, n),
             Some(Act::Export(a)) => self.export_ask(a),
         }
     }
@@ -354,7 +397,7 @@ impl StoryApp {
         ctx.request_repaint_after(left);
         // Chaque message a sa zone : elle garderait sinon la largeur du précédent.
         let max = (ctx.content_rect().width() - 80.0).min(760.0);
-        egui::Area::new(egui::Id::unique(("toast", t))).order(egui::Order::Tooltip).interactable(false).anchor(egui::Align2::CENTER_TOP, vec2(0.0, 50.0)).show(ctx, |ui| {
+        egui::Area::new(egui::Id::unique(("toast", t))).order(egui::Order::Tooltip).interactable(false).anchor(egui::Align2::CENTER_TOP, vec2(0.0, if self.editing.is_some() { 96.0 } else { 50.0 })).show(ctx, |ui| {
             Frame::new().fill(theme::control()).corner_radius(6.0).inner_margin(Margin::symmetric(14, 8)).stroke(Stroke::new(1.0, theme::outline())).show(ui, |ui| {
                 let w = ui.painter().layout_no_wrap(t.clone(), egui::TextStyle::Body.resolve(ui.style()), theme::text()).size().x;
                 ui.set_max_width(w.min(max).ceil() + 1.0);

@@ -225,7 +225,7 @@ fn cell(page: &mut Page, p: &Project, l: &Layout, assets: &Assets, i: usize, sho
     let border = frame.to_path(0.1);
     s.ops.push(Op::PushClip(border.clone()));
     let m = frame_affine(frame);
-    for n in &shot.items {
+    for n in p.drawn(shot).iter() {
         n.draw(m, s, assets);
     }
     s.ops.push(Op::PopClip);
@@ -401,8 +401,7 @@ pub fn presentation(p: &Project, assets: &Assets, pages: &[usize], o: &Presentat
 }
 
 pub fn export_presentation(p: &Project, assets: &Assets, pages: &[usize], o: &Presentation) -> Result<Vec<u8>, String> {
-    let title = if p.title.trim().is_empty() { "Storyboard" } else { p.title.trim() };
-    crate::pdf::write(title, p.lang, &presentation(p, assets, pages, o, &Extras::default()), assets)
+    export_sent(p, assets, pages, Some(o), &Extras::default(), Vec::new())
 }
 
 /// Toutes les pages.
@@ -427,8 +426,18 @@ pub fn export_pdf_pages(p: &Project, assets: &Assets, pages: &[usize]) -> Result
 /// Pages choisies (à partir de 0), avec ce qu'un envoi y ajoute, suivies de `tail`.
 pub fn export_sent(p: &Project, assets: &Assets, pages: &[usize], present: Option<&Presentation>, x: &Extras, tail: Vec<Scene>) -> Result<Vec<u8>, String> {
     let title = if p.title.trim().is_empty() { "Storyboard" } else { p.title.trim() };
+    let pages: Vec<usize> = pages.iter().copied().filter(|i| *i < p.page_count()).collect();
+    let pages = &pages[..];
     let mut scenes = match present {
-        Some(o) => presentation(p, assets, pages, o, x),
+        Some(o) => {
+            let mut v = presentation(p, assets, pages, o, x);
+            if x.floors {
+                let cover = if o.cover { Some(v.remove(0)) } else { None };
+                v = crate::floor::with_floors(p, assets, pages, v);
+                v.splice(0..0, cover);
+            }
+            v
+        }
         None => {
             let l = crate::layout(&p.setup);
             let one = |i: &usize| {
@@ -436,7 +445,8 @@ pub fn export_sent(p: &Project, assets: &Assets, pages: &[usize], present: Optio
                 revision::decorate(&mut page, p.lang, x);
                 page.scene
             };
-            pages.iter().filter(|i| **i < p.page_count()).map(one).collect()
+            let v = pages.iter().map(one).collect();
+            if x.floors { crate::floor::with_floors(p, assets, pages, v) } else { v }
         }
     };
     scenes.extend(tail);

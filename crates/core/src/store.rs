@@ -82,11 +82,25 @@ fn read_manifest(z: &mut zip::ZipArchive<Cursor<&[u8]>>) -> Result<Project, Stri
     z.by_name(MANIFEST).map_err(|_| bad.to_string())?.take(MAX_JSON).read_to_end(&mut json).map_err(|e| e.to_string())?;
     let version = serde_json::from_slice::<serde_json::Value>(&json).map_err(|e| format!("{bad} ({e})"))?["format"].as_u64().unwrap_or(0);
     if version > FORMAT_VERSION as u64 {
-        return Err(tr("Ce projet vient d'une version plus récente de StoryCraft.").into());
+        return Err(newer_error());
     }
     let mut p: Project = serde_json::from_slice(&json).map_err(|e| format!("{bad} ({e})"))?;
     sanitize(&mut p);
     Ok(p)
+}
+
+/// Message d'un fichier écrit par une version plus récente : l'interface le reconnaît pour proposer
+/// la mise à jour (`is_newer`).
+pub fn newer_error() -> String {
+    format!("{NEWER}{}", tr("Ce projet vient d'une version plus récente de StoryCraft. Mets l'app à jour pour l'ouvrir."))
+}
+
+/// Marque invisible en tête du message.
+const NEWER: &str = "\u{2060}";
+
+/// L'erreur vient-elle d'un fichier trop récent ?
+pub fn is_newer(e: &str) -> bool {
+    e.starts_with(NEWER)
 }
 
 /// Le JSON ne sait pas écrire NaN ni l'infini : un objet dégénéré (indessinable) rendrait le fichier
@@ -119,15 +133,34 @@ fn finite(p: &Project) -> Option<Project> {
     }
     let r = p.setup.ratio;
     let bad_ratio = !(r.w.is_finite() && r.h.is_finite());
-    if !bad_ratio && p.shots.iter().flat_map(|s| &s.items).all(ok) {
+    let others = p.masters.iter().flat_map(|m| &m.items).chain(p.floors.iter().flat_map(|f| &f.items));
+    let grids = p.shots.iter().filter_map(|s| s.persp.as_ref()).all(|g| g.is_finite());
+    let placed = p.shots.iter().flat_map(|s| &s.masters).all(|u| u.dx.is_finite() && u.dy.is_finite() && u.scale.is_finite());
+    if !bad_ratio && grids && placed && p.shots.iter().flat_map(|s| &s.items).chain(others).all(ok) {
         return None;
     }
     let mut p = p.clone();
     if bad_ratio {
         p.setup.ratio = Ratio::PRESETS[0];
     }
+    let frame = p.frame_rect();
     for s in &mut p.shots {
         prune(&mut s.items);
+        if let Some(g) = &mut s.persp {
+            g.sanitize(frame);
+        }
+        for u in &mut s.masters {
+            let fix = |v: &mut f64, d: f64| *v = if v.is_finite() { *v } else { d };
+            fix(&mut u.dx, 0.0);
+            fix(&mut u.dy, 0.0);
+            fix(&mut u.scale, 1.0);
+        }
+    }
+    for m in &mut p.masters {
+        prune(&mut m.items);
+    }
+    for f in &mut p.floors {
+        prune(&mut f.items);
     }
     Some(p)
 }
@@ -179,16 +212,50 @@ fn sanitize(p: &mut Project) {
     if !(40..=600).contains(&p.voice_rate) {
         p.voice_rate = VOICE_RATE;
     }
+    let frame = p.frame_rect();
     for s in &mut p.shots {
         max = max.max(s.id);
-        for n in &mut s.items {
-            n.walk_mut(&mut |n| {
-                max = max.max(n.id);
-                n.opacity = n.opacity.clamp(0.0, 1.0);
-            });
+        if let Some(g) = &mut s.persp {
+            g.sanitize(frame);
+        }
+        for u in &mut s.masters {
+            if !(u.scale.is_finite() && u.scale > 0.0) {
+                u.scale = 1.0;
+            }
+            u.scale = u.scale.clamp(0.01, 100.0);
         }
     }
+    max = max.max(p.masters.iter().map(|m| m.id).max().unwrap_or(0));
+    max = max.max(p.floors.iter().map(|f| f.id).max().unwrap_or(0));
+    let masters = p.masters.iter_mut().flat_map(|m| &mut m.items);
+    let floors = p.floors.iter_mut().flat_map(|f| &mut f.items);
+    for n in p.shots.iter_mut().flat_map(|s| &mut s.items).chain(masters).chain(floors) {
+        n.walk_mut(&mut |n| {
+            max = max.max(n.id);
+            n.opacity = n.opacity.clamp(0.0, 1.0);
+        });
+    }
     p.next_id = p.next_id.max(max + 1);
+    // Gabarits : uniques, sans boucle ; un plan n'utilise que des gabarits qui existent, une fois.
+    let mut seen = std::collections::HashSet::new();
+    p.masters.retain(|m| seen.insert(m.id));
+    let known: std::collections::HashSet<u64> = p.masters.iter().map(|m| m.id).collect();
+    for k in 0..p.masters.len() {
+        let id = p.masters[k].id;
+        if let Some(b) = p.masters[k].base
+            && (!known.contains(&b) || p.master_chain(b).iter().any(|m| m.id == id))
+        {
+            p.masters[k].base = None;
+        }
+    }
+    for s in &mut p.shots {
+        let mut once = std::collections::HashSet::new();
+        s.masters.retain(|u| known.contains(&u.master) && once.insert(u.master));
+    }
+    // Un plan au sol par séquence ; ceux d'une séquence disparue restent tous.
+    let live: std::collections::HashSet<u64> = p.sequences.iter().map(|s| s.id).collect();
+    let mut seqs = std::collections::HashSet::new();
+    p.floors.retain(|f| f.seq.is_some_and(|q| !live.contains(&q)) || seqs.insert(f.seq));
     p.fix_sequences();
 }
 
@@ -312,6 +379,10 @@ pub struct Settings {
     pub updates_asked: bool,
     /// Dernière vérification, en secondes depuis 1970.
     pub last_check: u64,
+    /// Grilles de perspective affichées.
+    pub perspective: bool,
+    /// Plans au sol imprimés dans le PDF, avant les plans de leur séquence.
+    pub print_floors: bool,
 }
 
 impl Default for Settings {
@@ -346,6 +417,8 @@ impl Default for Settings {
             check_updates: false,
             updates_asked: false,
             last_check: 0,
+            perspective: true,
+            print_floors: true,
         }
     }
 }

@@ -4,13 +4,15 @@ use crate::FRAME_W;
 use crate::color::Rgba;
 use crate::i18n::{self, Lang};
 use crate::node::*;
+use crate::{Floor, Master, MasterUse, Perspective};
 use kurbo::{Rect, Vec2};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
 /// 1 : V0.1. 2 : langue du projet et séquences. 3 : format de page, statuts, palette, opacité, couverture.
 /// 4 : durées visées, voix, planning, et dans le fichier l'historique et les révisions.
-pub const FORMAT_VERSION: u32 = 4;
+/// 5 : gabarits, plans au sol et grilles de perspective.
+pub const FORMAT_VERSION: u32 = 5;
 
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Ratio {
@@ -298,6 +300,12 @@ pub struct Shot {
     /// Lieu de tournage.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub place: String,
+    /// Gabarits appliqués, du dessous vers le dessus.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub masters: Vec<MasterUse>,
+    /// Grille de perspective, à l'écran seulement.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub persp: Option<Perspective>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -344,7 +352,7 @@ impl Shot {
         }
     }
     pub fn is_blank(&self) -> bool {
-        self.num.is_none() && self.duree.is_empty() && self.values.is_empty() && self.items.is_empty()
+        self.num.is_none() && self.duree.is_empty() && self.values.is_empty() && self.items.is_empty() && self.masters.is_empty()
     }
     pub fn seconds(&self) -> f64 {
         parse_duration(&self.duree).unwrap_or(0.0)
@@ -381,6 +389,12 @@ pub struct Project {
     /// Plan de tournage.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub days: Vec<Day>,
+    /// Gabarits du projet.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub masters: Vec<Master>,
+    /// Plans au sol.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub floors: Vec<Floor>,
 }
 
 fn yes() -> bool {
@@ -414,6 +428,8 @@ impl Project {
             target: String::new(),
             voice_rate: VOICE_RATE,
             days: Vec::new(),
+            masters: Vec::new(),
+            floors: Vec::new(),
         };
         for i in 0..shots {
             p.add_shot(i);
@@ -442,7 +458,10 @@ impl Project {
         let mut s = self.shots.get(i)?.clone();
         s.id = self.id();
         (s.num, s.status) = (None, Status::Todo);
-        self.refresh_ids(&mut s.items);
+        let map = self.refresh_ids_map(&mut s.items);
+        for u in &mut s.masters {
+            u.released = u.released.iter().filter_map(|(k, v)| Some((*k, *map.get(v)?))).collect();
+        }
         let id = s.id;
         self.shots.insert(i + 1, s);
         Some(id)
@@ -482,8 +501,11 @@ impl Project {
     pub fn fix_sequences(&mut self) {
         self.fix_days();
         if self.sequences.is_empty() && self.shots.iter().all(|s| s.seq.is_none()) {
+            self.fix_floors(&[]);
             return;
         }
+        // Séquences dédoublées : (d'origine, nouvelle).
+        let mut splits = Vec::new();
         let mut old = std::mem::take(&mut self.sequences);
         let mut out: Vec<Sequence> = Vec::new();
         // Séquence d'origine du plan précédent, et celle qui la remplace.
@@ -497,7 +519,9 @@ impl Project {
                 let seq = if let Some(k) = old.iter().position(|q| q.id == s) {
                     Some(old.remove(k))
                 } else {
-                    out.iter().find(|q| q.id == s).map(|q| q.name.clone()).map(|name| Sequence { id: self.id(), name, target: String::new() })
+                    let copy = out.iter().find(|q| q.id == s).map(|q| q.name.clone()).map(|name| Sequence { id: self.id(), name, target: String::new() });
+                    splits.extend(copy.as_ref().map(|c| (s, c.id)));
+                    copy
                 };
                 run = seq.map(|q| {
                     let id = q.id;
@@ -508,6 +532,7 @@ impl Project {
             self.shots[i].seq = run.map(|r| r.1);
         }
         self.sequences = out;
+        self.fix_floors(&splits);
     }
     /// Réunit des plans en une nouvelle séquence, à la place du premier.
     pub fn make_sequence(&mut self, ids: &[u64], name: &str) -> Option<u64> {
@@ -730,9 +755,13 @@ impl Project {
         let new = self.frame_h();
         let d = Vec2::new(0.0, (new - old) / 2.0);
         let v = ratio.value();
-        for n in self.shots.iter_mut().flat_map(|s| &mut s.items) {
+        let masters = self.masters.iter_mut().flat_map(|m| &mut m.items);
+        for n in self.shots.iter_mut().flat_map(|s| &mut s.items).chain(masters) {
             n.translate(d);
             n.walk_mut(&mut |n| fix_end_frame(n, v, new));
+        }
+        for g in self.shots.iter_mut().filter_map(|s| s.persp.as_mut()) {
+            g.points.iter_mut().for_each(|p| *p += d);
         }
     }
 
@@ -744,7 +773,8 @@ impl Project {
     /// Clés des images utilisées.
     pub fn used_assets(&self) -> Vec<String> {
         let mut v: Vec<String> = self.cover.logo.iter().cloned().collect();
-        for n in self.shots.iter().flat_map(|s| &s.items) {
+        let others = self.masters.iter().flat_map(|m| &m.items).chain(self.floors.iter().flat_map(|f| &f.items));
+        for n in self.shots.iter().flat_map(|s| &s.items).chain(others) {
             n.walk(&mut |n| {
                 if let Kind::Image(i) = &n.kind {
                     v.push(i.asset.clone());

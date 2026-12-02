@@ -363,9 +363,39 @@ pub fn extract(p: &Project, ids: &[u64]) -> Project {
     out.shots.retain(|s| ids.contains(&s.id));
     out.cover = Cover::default();
     out.days.clear();
+    out.floors.clear();
     out.target.clear();
     out.fix_sequences();
+    out.keep_used_masters();
     out
+}
+
+/// Gabarits de `src` repris dans `p` : un gabarit semblable déjà présent sert de nouveau, sans doublon.
+/// Renvoie les correspondances des gabarits et de leurs objets.
+fn paste_masters(p: &mut Project, src: &Project) -> (HashMap<u64, u64>, HashMap<u64, u64>) {
+    let (mut masters, mut nodes) = (HashMap::new(), HashMap::new());
+    let mut left: Vec<&crate::Master> = src.masters.iter().collect();
+    // Les bases d'abord, pour comparer chaque gabarit à base égale.
+    while !left.is_empty() {
+        let k = left.iter().position(|m| m.base.is_none_or(|b| masters.contains_key(&b) || src.master(b).is_none())).unwrap_or(0);
+        let m = left.remove(k);
+        let base = m.base.and_then(|b| masters.get(&b).copied());
+        let same = p.masters.iter().find(|x| x.name == m.name && x.base == base && crate::master::same_nodes(&x.items, &m.items));
+        match same {
+            Some(x) => {
+                crate::master::pair_ids(&m.items, &x.items, &mut nodes);
+                masters.insert(m.id, x.id);
+            }
+            None => {
+                let mut items = m.items.clone();
+                nodes.extend(p.refresh_ids_map(&mut items));
+                let id = p.id();
+                p.masters.push(crate::Master { id, name: m.name.clone(), items, base });
+                masters.insert(m.id, id);
+            }
+        }
+    }
+    (masters, nodes)
 }
 
 /// Copie les plans de `src` dans `p`, à la position `at`, avec leurs images.
@@ -402,6 +432,7 @@ pub fn paste(p: &mut Project, assets: &mut Assets, src: &Project, from: &Assets,
         };
         ids.insert(f.id.clone(), id);
     }
+    let (masters, master_nodes) = paste_masters(p, &src);
     let mut seqs = HashMap::new();
     for q in &mut src.sequences {
         let id = p.id();
@@ -413,7 +444,12 @@ pub fn paste(p: &mut Project, assets: &mut Assets, src: &Project, from: &Assets,
         s.num = None;
         s.seq = s.seq.and_then(|q| seqs.get(&q).copied());
         s.values = std::mem::take(&mut s.values).into_iter().filter_map(|(k, v)| Some((ids.get(&k)?.clone(), v))).collect();
-        p.refresh_ids(&mut s.items);
+        let map = p.refresh_ids_map(&mut s.items);
+        for u in &mut s.masters {
+            u.master = masters.get(&u.master).copied().unwrap_or(0);
+            u.released = u.released.iter().filter_map(|(k, v)| Some((*master_nodes.get(k)?, *map.get(v)?))).collect();
+        }
+        s.masters.retain(|u| u.master != 0);
     }
     let at = if p.shots.iter().all(Shot::is_blank) {
         p.shots.clear();

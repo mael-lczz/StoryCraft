@@ -244,6 +244,7 @@ impl StoryApp {
                 let name = path.file_stem().unwrap_or_default().to_string_lossy().into_owned();
                 self.dialogs.push(Dialog::ImportShots(Box::new(ShotPicker { name, project, assets, picked })));
             }
+            Err(e) if store::is_newer(&e) => self.dialogs.push(Dialog::Newer(e.trim_start_matches('\u{2060}').to_string())),
             Err(e) => self.error(tr("Ouverture impossible"), e),
         }
     }
@@ -282,7 +283,8 @@ impl StoryApp {
                         ui.painter().rect_filled(f, 2.0, Color32::WHITE);
                         let s = &d.project.shots[i];
                         let m = Affine::scale(tw as f64 / FRAME_W);
-                        let tex = self.thumb_with(ui.ctx(), format!("pick-{}", s.id), &s.items, m, tw as f64, th as f64, &d.assets);
+                        let drawn = d.project.drawn(s).into_owned();
+                        let tex = self.thumb_with(ui.ctx(), format!("pick-{}", s.id), &drawn, m, tw as f64, th as f64, &d.assets);
                         ui.painter().image(tex, f, egui::Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)), Color32::WHITE);
                         let lr = egui::Rect::from_min_max(pos2(r.min.x + 8.0, f.max.y + 2.0), r.max - vec2(8.0, 3.0));
                         text_in(ui, lr, &tf!("Plan {n}", n = number), 12.0, theme::text(), Align2::LEFT_CENTER);

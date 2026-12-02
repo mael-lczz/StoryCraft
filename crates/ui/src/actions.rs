@@ -142,8 +142,8 @@ impl StoryApp {
                 }
             }
             Cmd::SelectAll => {
-                if let Some(s) = self.active_shot() {
-                    self.selection = s.items.iter().filter(|n| n.visible && !n.locked).map(|n| n.id).collect();
+                if let Some(s) = self.board() {
+                    self.selection = s.iter().filter(|n| n.visible && !n.locked).map(|n| n.id).collect();
                 }
             }
             Cmd::Deselect => {
@@ -217,8 +217,7 @@ impl StoryApp {
                 }
             }
             Cmd::CustomRatio => {
-                self.show_panels = true;
-                self.tab = Tab::Page;
+                self.focus_tab(Tab::Page);
                 if self.project.setup.ratio.is_preset() {
                     self.mutate("", |p| p.set_ratio(Ratio { w: 1.85, h: 1.0 }));
                 }
@@ -236,10 +235,7 @@ impl StoryApp {
             Cmd::SaveTemplate => {
                 self.dialogs.push(Dialog::Name { title: tr("Enregistrer comme modèle"), text: String::new(), what: NameWhat::Template, focus: true })
             }
-            Cmd::Fields => {
-                self.show_panels = true;
-                self.tab = Tab::Fields;
-            }
+            Cmd::Fields => self.focus_tab(Tab::Fields),
             Cmd::ZoomIn => self.zoom_by(1.25, None),
             Cmd::ZoomOut => self.zoom_by(0.8, None),
             Cmd::ZoomFit => self.fit = true,
@@ -254,7 +250,41 @@ impl StoryApp {
                 let _ = self.settings.save();
             }
             Cmd::TogglePanels => self.show_panels = !self.show_panels,
-            Cmd::ToggleShots => self.show_shots = !self.show_shots,
+            Cmd::ToggleShots => self.toggle_pane(crate::docks::Pane::Shots),
+            Cmd::Pane(p) => self.toggle_pane(p),
+            Cmd::Workspace(k) => self.choose_space(k),
+            Cmd::SaveWorkspace => {
+                let name = self.active_space().filter(|k| *k >= crate::docks::BUILTIN.len()).map(|k| self.space_names()[k].clone()).unwrap_or_default();
+                self.dialogs.push(Dialog::Name { title: tr("Enregistrer l'espace de travail"), text: name, what: NameWhat::Workspace, focus: true });
+            }
+            Cmd::RenameWorkspace => {
+                if let Some(k) = self.active_space().filter(|k| *k >= crate::docks::BUILTIN.len()) {
+                    let name = self.space_names()[k].clone();
+                    self.dialogs.push(Dialog::Name { title: tr("Renommer l'espace de travail"), text: name, what: NameWhat::RenameWorkspace(k), focus: true });
+                }
+            }
+            Cmd::DeleteWorkspace => {
+                if let Some(k) = self.active_space() {
+                    self.delete_workspace(k);
+                }
+            }
+            Cmd::ResetWorkspace => self.reset_space(),
+            Cmd::FloorPlan => {
+                if self.editing_floor().is_some() {
+                    self.leave_board();
+                } else {
+                    self.open_floor();
+                }
+            }
+            Cmd::LeaveBoard => self.leave_board(),
+            Cmd::NewMaster => {
+                let sel = !self.selection.is_empty() && self.active_shot().is_some();
+                self.dialogs.push(Dialog::Name { title: tr("Nouveau gabarit"), text: String::new(), what: NameWhat::NewMaster(sel), focus: true });
+            }
+            Cmd::TogglePerspective => {
+                self.settings.perspective = !self.settings.perspective;
+                let _ = self.settings.save();
+            }
             Cmd::Shortcuts => self.settings_dialog(crate::settings::Page::Keys),
             Cmd::Agents => self.settings_dialog(crate::settings::Page::Agents),
             Cmd::About => self.dialogs.push(Dialog::About),
@@ -271,6 +301,25 @@ impl StoryApp {
 
     // --- Plans -----------------------------------------------------------------------------------
 
+    /// Objets de la surface active : plan, gabarit ou plan au sol en cours d'édition.
+    pub fn board(&self) -> Option<&Vec<Node>> {
+        self.project.board(self.active?)
+    }
+    /// Cadre de la surface active.
+    pub fn board_rect(&self) -> Rect {
+        self.active.map_or(self.project.frame_rect(), |a| self.project.board_rect(a))
+    }
+    /// Montre un onglet du panneau du haut (Propriétés, Plan, Page, Champs).
+    pub fn focus_tab(&mut self, t: Tab) {
+        self.tab = t;
+        self.show_pane(crate::docks::Pane::Page);
+        self.show_pane(match t {
+            Tab::Properties => crate::docks::Pane::Properties,
+            Tab::Shot => crate::docks::Pane::Shot,
+            Tab::Page => crate::docks::Pane::Page,
+            Tab::Fields => crate::docks::Pane::Fields,
+        });
+    }
     pub fn active_shot(&self) -> Option<&Shot> {
         self.project.shot(self.active?)
     }
@@ -294,8 +343,8 @@ impl StoryApp {
     // --- Sélection -------------------------------------------------------------------------------
 
     pub fn selected_nodes(&self) -> Vec<&Node> {
-        let Some(s) = self.active_shot() else { return Vec::new() };
-        self.selection.iter().filter_map(|id| find(&s.items, *id)).collect()
+        let Some(s) = self.board() else { return Vec::new() };
+        self.selection.iter().filter_map(|id| find(s, *id)).collect()
     }
 
     pub fn selected_image(&self) -> Option<NodeId> {
@@ -303,7 +352,7 @@ impl StoryApp {
     }
 
     pub fn selection_box(&self) -> Option<Obb> {
-        selection_obb(&self.active_shot()?.items, &self.selection)
+        selection_obb(self.board()?, &self.selection)
     }
 
     /// Modifie chaque objet sélectionné.
@@ -315,9 +364,9 @@ impl StoryApp {
         let sel = self.selection.clone();
         let (v, h) = (self.project.setup.ratio.value(), self.project.frame_h());
         self.mutate(key, |p| {
-            let Some(s) = p.shot_mut(a) else { return };
+            let Some(s) = p.board_mut(a) else { return };
             for id in sel {
-                if let Some(n) = find_mut(&mut s.items, id) {
+                if let Some(n) = find_mut(s, id) {
                     f(n);
                     n.walk_mut(&mut |n| fix_end_frame(n, v, h));
                 }
@@ -364,7 +413,7 @@ impl StoryApp {
     pub fn align(&mut self, u: Option<f64>, v: Option<f64>) {
         let boxes = self.selected_boxes();
         let Some(all) = boxes.iter().map(|b| b.1).reduce(|a, b| a.union(b)) else { return };
-        let to = if boxes.len() > 1 && !self.align_frame { all } else { self.project.frame_rect() };
+        let to = if boxes.len() > 1 && !self.align_frame { all } else { self.board_rect() };
         // Dans la case, plusieurs objets se déplacent d'un bloc.
         let block = self.align_frame.then_some(all);
         let moves: Vec<(NodeId, Vec2)> = boxes
@@ -416,9 +465,9 @@ impl StoryApp {
             return;
         }
         self.mutate("", |p| {
-            let Some(s) = p.shot_mut(a) else { return };
+            let Some(s) = p.board_mut(a) else { return };
             for (id, d) in moves {
-                if let Some(n) = find_mut(&mut s.items, *id).filter(|n| !n.locked) {
+                if let Some(n) = find_mut(s, *id).filter(|n| !n.locked) {
                     n.translate(*d);
                 }
             }
@@ -433,9 +482,9 @@ impl StoryApp {
         let sel = std::mem::take(&mut self.selection);
         self.selection = sel.clone();
         self.mutate("", |p| {
-            if let Some(s) = p.shot_mut(a) {
+            if let Some(s) = p.board_mut(a) {
                 for id in sel {
-                    remove(&mut s.items, id);
+                    remove(s, id);
                 }
             }
         });
@@ -445,8 +494,8 @@ impl StoryApp {
     }
 
     /// Sélection dans l'ordre des calques, sans les descendants d'objets déjà sélectionnés.
-    fn ordered_selection(&self) -> Vec<Node> {
-        let Some(s) = self.active_shot() else { return Vec::new() };
+    pub(crate) fn ordered_selection(&self) -> Vec<Node> {
+        let Some(s) = self.board() else { return Vec::new() };
         fn rec(nodes: &[Node], sel: &[NodeId], out: &mut Vec<Node>) {
             for n in nodes {
                 if sel.contains(&n.id) {
@@ -457,7 +506,7 @@ impl StoryApp {
             }
         }
         let mut out = Vec::new();
-        rec(&s.items, &self.selection, &mut out);
+        rec(s, &self.selection, &mut out);
         out
     }
 
@@ -503,8 +552,8 @@ impl StoryApp {
                 n.walk_mut(&mut |n| fix_end_frame(n, v, h));
             }
             let ids: Vec<NodeId> = nodes.iter().map(|n| n.id).collect();
-            if let Some(s) = p.shot_mut(a) {
-                s.items.extend(nodes);
+            if let Some(s) = p.board_mut(a) {
+                s.extend(nodes);
             }
             ids
         });
@@ -526,19 +575,19 @@ impl StoryApp {
         let sel = self.selection.clone();
         let gid = self.mutate("", |p| {
             let gid = p.id();
-            let s = p.shot_mut(a)?;
+            let s = p.board_mut(a)?;
             // Le groupe prend la place de son objet le plus haut.
             let last = nodes.last()?.id;
-            let top = top_of(&s.items, last)?;
-            let at = s.items.iter().position(|n| n.id == top)?;
-            let after: Vec<NodeId> = s.items[at + 1..].iter().map(|n| n.id).collect();
+            let top = top_of(s, last)?;
+            let at = s.iter().position(|n| n.id == top)?;
+            let after: Vec<NodeId> = s[at + 1..].iter().map(|n| n.id).collect();
             for id in sel {
-                remove(&mut s.items, id);
+                remove(s, id);
             }
-            let pos = after.iter().find_map(|id| s.items.iter().position(|n| n.id == *id)).unwrap_or(s.items.len());
+            let pos = after.iter().find_map(|id| s.iter().position(|n| n.id == *id)).unwrap_or(s.len());
             let mut g = Node::group(tr("Groupe"), nodes);
             g.id = gid;
-            s.items.insert(pos, g);
+            s.insert(pos, g);
             Some(gid)
         });
         self.selection = gid.into_iter().collect();
@@ -552,9 +601,9 @@ impl StoryApp {
         let sel = self.selection.clone();
         self.selection = self.mutate("", |p| {
             let mut out = Vec::new();
-            let Some(s) = p.shot_mut(a) else { return out };
+            let Some(s) = p.board_mut(a) else { return out };
             for id in sel {
-                let Some((list, i)) = parent_list(&mut s.items, id) else { continue };
+                let Some((list, i)) = parent_list(s, id) else { continue };
                 if !list[i].is_group() {
                     out.push(id);
                     continue;
@@ -580,10 +629,10 @@ impl StoryApp {
             sel.reverse();
         }
         self.mutate("", |p| {
-            let Some(s) = p.shot_mut(a) else { return };
+            let Some(s) = p.board_mut(a) else { return };
             let all = sel.clone();
             for id in sel {
-                let Some((list, i)) = parent_list(&mut s.items, id) else { continue };
+                let Some((list, i)) = parent_list(s, id) else { continue };
                 let last = list.len() - 1;
                 let to = match by {
                     isize::MAX => last,
@@ -605,10 +654,10 @@ impl StoryApp {
         let mut list = std::mem::take(&mut self.anchors);
         list.sort_by(|x, y| y.cmp(x));
         self.mutate("", |p| {
-            let Some(s) = p.shot_mut(a) else { return };
+            let Some(s) = p.board_mut(a) else { return };
             let ids: Vec<NodeId> = list.iter().map(|l| l.0).collect();
             for (id, si, ai) in list {
-                if let Some(Node { kind: Kind::Path { paths, .. }, .. }) = find_mut(&mut s.items, id)
+                if let Some(Node { kind: Kind::Path { paths, .. }, .. }) = find_mut(s, id)
                     && let Some(sp) = paths.get_mut(si)
                     && ai < sp.anchors.len()
                 {
@@ -616,10 +665,10 @@ impl StoryApp {
                 }
             }
             for id in ids {
-                if let Some(Node { kind: Kind::Path { paths, .. }, .. }) = find_mut(&mut s.items, id) {
+                if let Some(Node { kind: Kind::Path { paths, .. }, .. }) = find_mut(s, id) {
                     paths.retain(|s| s.anchors.len() >= 2);
                     if paths.is_empty() {
-                        remove(&mut s.items, id);
+                        remove(s, id);
                     }
                 }
             }
@@ -630,9 +679,9 @@ impl StoryApp {
         let Some(a) = self.active else { return };
         let ids: Vec<NodeId> = self.anchors.iter().map(|x| x.0).collect();
         self.mutate(key, |p| {
-            let Some(s) = p.shot_mut(a) else { return };
+            let Some(s) = p.board_mut(a) else { return };
             for id in ids.iter().collect::<std::collections::BTreeSet<_>>() {
-                if let Some(Node { kind: Kind::Path { paths, .. }, .. }) = find_mut(&mut s.items, *id) {
+                if let Some(Node { kind: Kind::Path { paths, .. }, .. }) = find_mut(s, *id) {
                     for (si, sp) in paths.iter_mut().enumerate() {
                         for (ai, an) in sp.anchors.iter_mut().enumerate() {
                             f(*id, si, ai, an);
@@ -689,8 +738,7 @@ impl StoryApp {
     }
     /// Prend la couleur du dessin sous `at` (repère de la case).
     pub fn pick_color(&mut self, shot: u64, at: Point, fill: bool) {
-        let Some(i) = self.project.shot_index(shot) else { return };
-        let Some(c) = export::color_at(&self.project, &self.assets, i, at) else { return };
+        let Some(c) = export::board_color_at(&self.project, &self.assets, shot, at) else { return };
         let target = self.picking.map(|p| p.0).unwrap_or(if fill { PickTarget::Fill } else { PickTarget::Stroke });
         // Un texte n'a qu'une couleur.
         let text = self.shown_look().is_some_and(|l| !l.has_path);
@@ -749,14 +797,14 @@ impl StoryApp {
     }
 
     pub fn insert_image(&mut self, key: &str, name: &str) {
-        let Some(n) = crate::transfer::image_node(&self.assets, key, name, self.project.frame_rect()) else { return };
+        let Some(n) = crate::transfer::image_node(&self.assets, key, name, self.board_rect()) else { return };
         self.insert(vec![n]);
         // Une image de fond passe sous les dessins déjà présents.
         let id = self.selection.clone();
-        if let Some(s) = self.active.and_then(|a| self.project.shot_mut(a))
-            && let Some(n) = id.first().and_then(|id| remove(&mut s.items, *id))
+        if let Some(s) = self.active.and_then(|a| self.project.board_mut(a))
+            && let Some(n) = id.first().and_then(|id| remove(s, *id))
         {
-            s.items.insert(0, n);
+            s.insert(0, n);
         }
         self.touch();
     }
@@ -798,7 +846,7 @@ impl StoryApp {
     pub fn drop_preset(&mut self, r: &PresetRef, shot: u64, at: Point) {
         let Some((_, mut nodes)) = self.preset_nodes(r) else { return };
         let Some(b) = nodes.iter().filter_map(Node::bounds).reduce(|a, b| a.union(b)) else { return };
-        let f = self.project.frame_rect();
+        let f = self.project.board_rect(shot);
         // Réduit ce qui dépasserait d'une case peu haute.
         let k = (f.height() * 0.92 / b.height().max(1.0)).min(f.width() * 0.96 / b.width().max(1.0)).min(1.0);
         let a = Affine::translate(at.to_vec2()) * Affine::scale(k) * Affine::translate(-b.center().to_vec2());
@@ -808,6 +856,14 @@ impl StoryApp {
         self.finish_edits();
         self.activate(Some(shot));
         self.insert(nodes);
+        // Une caméra déposée sur un plan au sol est reconnue comme telle (même étape d'annulation).
+        let camera = matches!(r, PresetRef::Builtin(i) if presets::library().get(*i).is_some_and(|p| presets::is_camera(&p.name)));
+        if camera
+            && let (Some(f), Some(id)) = (self.project.floor_mut(shot), self.selection.first().copied())
+        {
+            f.cameras.insert(id, None);
+            self.touch();
+        }
     }
 
     pub fn save_preset(&mut self, name: String) {
@@ -852,12 +908,12 @@ impl StoryApp {
         self.history.key.clear();
         let empty = self
             .project
-            .shot(t.shot)
-            .and_then(|s| find(&s.items, t.node))
+            .board(t.shot)
+            .and_then(|s| find(s, t.node))
             .is_some_and(|n| matches!(&n.kind, Kind::Text(b) if b.text.trim().is_empty()));
         if empty {
-            if let Some(s) = self.project.shot_mut(t.shot) {
-                remove(&mut s.items, t.node);
+            if let Some(s) = self.project.board_mut(t.shot) {
+                remove(s, t.node);
             }
             self.selection.retain(|id| *id != t.node);
             if t.created {

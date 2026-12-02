@@ -504,7 +504,7 @@ fn reperes_de_revision() {
     let mut marked = plain.clone();
     revision::decorate(&mut marked, p.lang, &Default::default());
     assert_eq!(plain.scene.ops.len(), marked.scene.ops.len());
-    let x = revision::Extras { label: Some(revision::stamp("V2", 0, p.lang)), marks: [(p.shots[0].id, revision::Kind::New), (p.shots[3].id, revision::Kind::Changed)].into() };
+    let x = revision::Extras { label: Some(revision::stamp("V2", 0, p.lang)), marks: [(p.shots[0].id, revision::Kind::New), (p.shots[3].id, revision::Kind::Changed)].into(), floors: false };
     revision::decorate(&mut marked, p.lang, &x);
     assert_eq!(marked.scene.ops.len(), plain.scene.ops.len() + 5);
     for op in &marked.scene.ops[plain.scene.ops.len()..] {

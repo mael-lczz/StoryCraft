@@ -142,6 +142,7 @@ impl StoryApp {
             self.preset_cat = Some(presets::CATEGORIES.len());
             self.preset_query.clear();
             self.lower = LowerTab::Presets;
+            self.show_pane(crate::docks::Pane::Presets);
             let n = r.added.len();
             let t = tn!(n, "{n} preset importé.", "{n} presets importés.");
             self.toast(if r.flattened > 0 { format!("{t} {}", tn!(r.flattened, "{n} contient une image (dégradés, flous, découpes).", "{n} contiennent une image (dégradés, flous, découpes).")) } else { t });

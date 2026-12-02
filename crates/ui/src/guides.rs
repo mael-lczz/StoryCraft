@@ -66,10 +66,11 @@ impl StoryApp {
     /// Dessin du plan précédent, par-dessus le plan actif.
     pub fn paint_ghost(&mut self, ui: &Ui, f: Rect) {
         let Some(prev) = self.active_index().and_then(|i| i.checked_sub(1)).and_then(|i| self.project.shots.get(i)) else { return };
-        if prev.items.is_empty() {
+        let items = self.project.drawn(prev).into_owned();
+        if items.is_empty() {
             return;
         }
-        let (id, items) = (prev.id, prev.items.clone());
+        let id = prev.id;
         // Par paliers : un zoom continu ne redessine pas à chaque image.
         let w = ((f.width() as f64 / 64.0).ceil() * 64.0).min(1600.0);
         let h = self.project.frame_h() * w / FRAME_W;

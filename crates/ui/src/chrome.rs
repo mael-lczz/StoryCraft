@@ -208,7 +208,7 @@ impl StoryApp {
                     self.run(&ctx, Cmd::ZoomFit);
                 }
                 ui.add_space(8.0);
-                let n = self.project.page_count();
+                let n = self.view_pages();
                 if self.icon_button(ui, "chevron-left", 14.0, false, tr("Page précédente")).clicked() {
                     self.run(&ctx, Cmd::PrevPage);
                 }
@@ -248,6 +248,15 @@ impl StoryApp {
                     let on = g.thirds || g.center || g.safe || g.vertical || self.settings.ghost;
                     let b = self.icon_button(ui, "sc-guides", 13.0, on, tr("Repères de composition et calque fantôme"));
                     egui::Popup::menu(&b).close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside).show(|ui| self.guides_menu(ui));
+                    let on = self.settings.perspective;
+                    if self.icon_button(ui, "sc-persp", 13.0, on, commands::label(&Cmd::TogglePerspective)).clicked() {
+                        self.run(&ctx, Cmd::TogglePerspective);
+                    }
+                    let b = self.icon_button(ui, "sc-floor", 13.0, self.editing_floor().is_some(), &format!("{} ({})", commands::label(&Cmd::FloorPlan), commands::shortcut_text(&Cmd::FloorPlan)));
+                    if b.clicked() {
+                        self.run(&ctx, Cmd::FloorPlan);
+                    }
+                    egui::Popup::context_menu(&b).show(|ui| self.floor_menu(ui));
                     if self.icon_button(ui, "sc-calendar", 13.0, self.schedule, commands::label(&Cmd::ToggleSchedule)).clicked() {
                         self.run(&ctx, Cmd::ToggleSchedule);
                     }
