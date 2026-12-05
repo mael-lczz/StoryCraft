@@ -785,7 +785,7 @@ fn enregistrer_rouvrir_autosave_recuperation() {
     assert!(m.state().dirty && m.state().path.is_none());
     // Quitter sans enregistrer : la question est posée.
     run(&mut m, Cmd::Close);
-    assert!(matches!(m.state().dialogs.last(), Some(Dialog::Unsaved(After::Home))));
+    assert!(matches!(m.state().dialogs.last(), Some(Dialog::Unsaved(After::Close))));
     shot(&mut m, "21-enregistrer");
     key(&mut m, Key::Escape);
     assert!(m.state().open);
@@ -981,17 +981,20 @@ fn agent_pilote_l_app() {
     assert!(h.state().pen.is_none() && h.state().selection.is_empty());
     assert!(h.state().active.is_some_and(|a| a != id));
 
-    // Un travail jamais enregistré n'est pas remplacé.
-    assert!(agent(&mut h, "new_project", json!({})).unwrap_err().contains("enregistr"));
+    // Le travail en cours reste dans son onglet : le nouveau projet en prend un autre.
     let file = home().join("agent.storycraft");
     agent(&mut h, "save_project", json!({"path": file})).unwrap();
     assert!(!h.state().dirty && h.state().path.as_ref() == Some(&file));
     h.state_mut().settings.autosave = false;
     agent(&mut h, "set_layout", json!({"title": "Autre"})).unwrap();
-    assert!(agent(&mut h, "new_project", json!({})).is_err(), "sans enregistrement automatique, l'utilisateur décide");
-    h.state_mut().settings.autosave = true;
-    agent(&mut h, "new_project", json!({})).unwrap();
+    agent(&mut h, "new_project", json!({"title": "Neuf"})).unwrap();
+    assert_eq!((h.state().docs.len(), h.state().front, h.state().project.title.as_str()), (2, Some(1), "Neuf"));
+    // Rien n'a été écrit dans le fichier sans l'utilisateur ; ce projet déjà ouvert revient devant.
+    assert_ne!(store::load(&file).unwrap().0.title, "Autre");
     assert_eq!(agent(&mut h, "open_project", json!({"path": file})).unwrap()["title"], "Autre");
+    assert_eq!((h.state().docs.len(), h.state().front), (2, Some(0)));
+    assert!(h.state().dirty);
+    h.state_mut().settings.autosave = true;
 }
 
 fn page_slot(id: u64) -> storycraft_core::page::Slot {
@@ -1100,7 +1103,7 @@ fn interface_en_anglais() {
     }
     run(&mut h, Cmd::Close);
     h.state_mut().dialogs.clear();
-    h.state_mut().open = false;
+    h.state_mut().go(After::Close);
     h.run_steps(3);
     shot(&mut h, "62-home");
     h.state_mut().set_ui_lang(None);
@@ -2463,6 +2466,8 @@ fn historique_de_la_03_repris() {
     std::fs::create_dir_all(&dir).unwrap();
     let old = Project { title: "Ancienne".into(), ..h.state().project.clone() };
     std::fs::write(dir.join("1000.storycraft"), store::encode(&old, &Assets::default()).unwrap()).unwrap();
+    // Encore ouvert, le fichier ne serait pas relu : son onglet passerait seulement devant.
+    h.state_mut().go(After::Close);
     h.state_mut().open_path(&f);
     assert!(h.state().assets.1.versions.iter().any(|v| v.when == 1000));
     assert!(dir.exists(), "rien ne s'efface avant l'enregistrement");
@@ -2974,5 +2979,103 @@ fn fichier_d_une_version_plus_recente() {
     assert!(matches!(h.state().dialogs.last(), Some(Dialog::Newer(t)) if t.contains("plus récente")));
     shot(&mut h, "149-version-plus-recente");
     key(&mut h, Key::Escape);
+    assert!(h.state().dialogs.is_empty());
+}
+
+// --- Onglets -------------------------------------------------------------------------------------
+
+#[test]
+fn onglets() {
+    let mut h = filled();
+    let a = home().join("onglet-a.storycraft");
+    h.state_mut().set_slot(&page::Slot::Title, "Premier".into());
+    assert!(h.state_mut().save_to(&a));
+    // Un seul projet : pas de barre d'onglets, la place reste au travail.
+    assert!(!h.state().tabs_shown());
+    run(&mut h, Cmd::AddShot);
+    let n = h.state().project.shots.len();
+    let active = h.state().active;
+
+    // Un nouveau projet prend un onglet ; le premier, modifié, est écrit dans son fichier.
+    h.state_mut().new_project(Setup::default());
+    h.run_steps(3);
+    assert_eq!((h.state().docs.len(), h.state().front), (2, Some(1)));
+    assert!(h.state().tabs_shown() && h.state().history.undo.is_empty());
+    assert_eq!(store::load(&a).unwrap().0.shots.len(), n, "enregistrement automatique en quittant l'onglet");
+    h.state_mut().set_slot(&page::Slot::Title, "Second".into());
+    h.run_steps(3);
+    shot(&mut h, "150-onglets");
+
+    // Retour au premier : projet, plan actif et historique sont intacts.
+    click_label(&mut h, "onglet-a");
+    assert_eq!(h.state().front, Some(0));
+    assert_eq!((h.state().project.title.as_str(), h.state().project.shots.len(), h.state().active), ("Premier", n, active));
+    run(&mut h, Cmd::Undo);
+    assert_eq!(h.state().project.shots.len(), n - 1);
+    // Le second, sans fichier, a laissé une copie de récupération.
+    let rec = h.state().docs[1].recovery_path.clone();
+    assert_eq!(store::load(&rec).unwrap().0.title, "Second");
+    // ⌥⌘→ : onglet suivant, en boucle.
+    h.key_press_modifiers(Modifiers { alt: true, ..Modifiers::COMMAND }, Key::ArrowRight);
+    h.run_steps(3);
+    assert_eq!(h.state().project.title, "Second");
+    run(&mut h, Cmd::NextTab);
+    assert_eq!(h.state().project.title, "Premier");
+    // Les projets ouverts sont dans le menu Fenêtre.
+    let st = h.state().menu_state();
+    assert_eq!((st.tabs.clone(), st.tab), (vec!["onglet-a".to_string(), "Second".to_string()], Some(0)));
+    run(&mut h, Cmd::GoTab(1));
+    assert_eq!(h.state().project.title, "Second");
+    // Un fichier déjà ouvert ne s'ouvre pas deux fois : son onglet passe devant.
+    h.state_mut().open_path(&a);
+    assert_eq!((h.state().docs.len(), h.state().front, h.state().project.title.as_str()), (2, Some(0), "Premier"));
+
+    // L'accueil laisse les projets ouverts ; leurs copies de récupération n'y sont pas proposées.
+    h.state_mut().show_home();
+    h.run_steps(3);
+    assert!(!h.state().open && h.state().tabs_shown());
+    assert!(!h.state().recoveries.contains(&rec));
+    shot(&mut h, "151-accueil-onglets");
+    click_label(&mut h, "Second");
+    assert!(h.state().open && h.state().project.title == "Second");
+
+    // Fermer un onglet modifié : la question nomme le projet.
+    run(&mut h, Cmd::Close);
+    assert!(matches!(h.state().dialogs.last(), Some(Dialog::Unsaved(After::Close))));
+    h.get_by_label("« Second » a des modifications qui ne sont pas enregistrées.");
+    shot(&mut h, "152-fermer-onglet");
+    click_label(&mut h, "Ne pas enregistrer");
+    assert_eq!((h.state().docs.len(), h.state().front, h.state().project.title.as_str()), (1, Some(0), "Premier"));
+    assert!(!rec.exists(), "la copie de récupération part avec l'onglet");
+    assert!(!h.state().tabs_shown());
+}
+
+#[test]
+fn quitter_avec_plusieurs_onglets() {
+    let mut h = project();
+    h.state_mut().set_slot(&page::Slot::Title, "Un".into());
+    h.state_mut().new_project(Setup::default());
+    h.state_mut().set_slot(&page::Slot::Title, "Deux".into());
+    h.state_mut().new_project(Setup::default());
+    h.run_steps(3);
+    // Le troisième, intact, se ferme d'un clic sur sa croix ; l'onglet affiché devient le précédent.
+    assert_eq!((h.state().docs.len(), h.state().front), (3, Some(2)));
+    let r = h.get_by_label("Sans titre").rect();
+    click(&mut h, pos2(r.max.x - 13.0, r.center().y));
+    assert_eq!((h.state().docs.len(), h.state().front, h.state().project.title.as_str()), (2, Some(1), "Deux"));
+    // Quitter : chaque projet modifié est proposé à l'enregistrement, l'un après l'autre.
+    run(&mut h, Cmd::Quit);
+    assert!(matches!(h.state().dialogs.last(), Some(Dialog::Unsaved(After::Quit))));
+    h.get_by_label("« Deux » a des modifications qui ne sont pas enregistrées.");
+    click_label(&mut h, "Ne pas enregistrer");
+    assert_eq!((h.state().docs.len(), h.state().project.title.as_str()), (1, "Un"));
+    assert!(matches!(h.state().dialogs.last(), Some(Dialog::Unsaved(After::Quit))));
+    // Annuler : l'app reste ouverte, avec ce projet.
+    click_label(&mut h, "Annuler");
+    assert!(h.state().dialogs.is_empty() && h.state().open && h.state().dirty);
+    // L'enregistrer, puis quitter : plus rien à demander.
+    let f = home().join("onglet-un.storycraft");
+    assert!(h.state_mut().save_to(&f));
+    run(&mut h, Cmd::Quit);
     assert!(h.state().dialogs.is_empty());
 }

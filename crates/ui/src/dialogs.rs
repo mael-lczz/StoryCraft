@@ -64,7 +64,11 @@ impl StoryApp {
             match &mut d {
                 Dialog::Unsaved(after) => {
                     ui.heading(tr("Enregistrer les modifications ?"));
-                    ui.label(tr("Le projet a des modifications qui ne sont pas enregistrées."));
+                    // Avec plusieurs onglets, dire lequel.
+                    match self.front.filter(|_| self.docs.len() > 1) {
+                        Some(i) => ui.label(tf!("« {nom} » a des modifications qui ne sont pas enregistrées.", nom = self.tab_name(i))),
+                        None => ui.label(tr("Le projet a des modifications qui ne sont pas enregistrées.")),
+                    };
                     buttons(ui, &mut |ui| {
                         if primary(ui, tr("Enregistrer")) || enter {
                             act = Some(Act::Save(after.clone()));

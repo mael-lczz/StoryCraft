@@ -61,7 +61,7 @@ pub struct StoryApp {
     pub place_rename: Option<(Vec<u64>, String)>,
     pub cache: crate::checks::Cache,
     /// Projet dont l'historique de la 0.3 vient d'être repris : à oublier une fois enregistré.
-    legacy: Option<PathBuf>,
+    pub(crate) legacy: Option<PathBuf>,
     /// Plan à faire apparaître dans la grille.
     pub grid_reveal: Option<u64>,
     pub find: Option<crate::find::FindBar>,
@@ -82,7 +82,7 @@ pub struct StoryApp {
     pub editing: Option<Editing>,
     /// Ce dont la page du gabarit ou du plan au sol dépend.
     pub board_key: Option<(u64, u64, Option<NodeId>)>,
-    layout_setup: Setup,
+    pub(crate) layout_setup: Setup,
     pub pages: HashMap<usize, PageCache>,
     pub zoom_changed: Option<Instant>,
     pub marquee: Option<kurbo::Rect>,
@@ -130,9 +130,12 @@ pub struct StoryApp {
     pub toast: Option<(String, Instant)>,
     pub last_change: Instant,
     pub last_saved_rev: u64,
-    recovery_rev: u64,
-    recovery_path: PathBuf,
+    pub(crate) recovery_rev: u64,
+    pub(crate) recovery_path: PathBuf,
     pub recoveries: Vec<PathBuf>,
+    /// Onglets, dans l'ordre ; celui affiché (`front`) n'y garde qu'une place vide.
+    pub docs: Vec<crate::tabs::Doc>,
+    pub front: Option<usize>,
     /// Appels des agents IA.
     pub agents: crate::agents::Agents,
     quitting: bool,
@@ -245,8 +248,10 @@ impl StoryApp {
             last_change: Instant::now(),
             last_saved_rev: 1,
             recovery_rev: 1,
-            recovery_path: store::recovery_dir().join(format!("{}-{}.{}", timestamp(), std::process::id(), store::EXT)),
+            recovery_path: crate::tabs::Doc::blank().recovery_path,
             recoveries: store::recoveries(),
+            docs: Vec::new(),
+            front: None,
             agents: Default::default(),
             quitting: false,
             title_sent: String::new(),
@@ -381,8 +386,9 @@ impl StoryApp {
 
     // --- Fichiers --------------------------------------------------------------------------------
 
+    /// Ouvre `p` dans un nouvel onglet.
     pub fn set_project(&mut self, p: Project, assets: Assets, path: Option<PathBuf>) {
-        self.clear_recovery();
+        self.push_tab();
         self.project = p;
         self.assets = assets;
         for (_, u) in &self.user_presets {
@@ -437,6 +443,10 @@ impl StoryApp {
     }
 
     pub fn open_path(&mut self, path: &Path) {
+        // Déjà ouvert : son onglet passe devant.
+        if let Some(i) = self.tab_of(path) {
+            return self.switch_tab(i);
+        }
         match store::load(path) {
             Ok((p, mut a)) => {
                 let recovered = path.starts_with(store::recovery_dir());
@@ -562,7 +572,9 @@ impl StoryApp {
     /// Passe à `after`, après avoir proposé d'enregistrer les modifications.
     pub fn guard(&mut self, after: After) {
         self.finish_edits();
-        if self.open && self.dirty {
+        // Ouvrir ou créer un projet ne ferme rien : il arrive dans un nouvel onglet.
+        let opens = matches!(after, After::New(_) | After::Open | After::OpenPath(_) | After::OpenCopy(_));
+        if self.open && self.dirty && !opens {
             if self.path.is_some() && self.settings.autosave {
                 if !self.save() {
                     return;
@@ -592,28 +604,30 @@ impl StoryApp {
                 self.set_project(*p, a, None);
                 self.touch();
             }
-            After::Home => {
-                self.clear_recovery();
-                self.dirty = false;
-                self.open = false;
-                self.path = None;
-                self.recoveries = store::recoveries();
-                self.recents.refresh();
-            }
+            After::Close => self.close_front(),
             After::Quit | After::Restart => {
+                // Les onglets modifiés sont proposés à l'enregistrement l'un après l'autre.
+                // Un onglet abandonné se ferme : s'il faut s'arrêter, il ne reste pas comme enregistré.
+                if self.open && self.dirty {
+                    self.close_front();
+                }
+                if let Some(i) = self.dirty_tab() {
+                    self.switch_tab(i);
+                    return self.guard(after);
+                }
                 if after == After::Restart
                     && let Some(app) = (self.updates.net.app)()
                 {
                     (self.updates.net.relaunch)(&app);
                 }
-                self.clear_recovery();
+                self.clear_all_recoveries();
                 self.dirty = false;
                 self.quitting = true;
             }
         }
     }
 
-    fn clear_recovery(&mut self) {
+    pub(crate) fn clear_recovery(&mut self) {
         let _ = std::fs::remove_file(&self.recovery_path);
     }
 
@@ -699,6 +713,8 @@ impl StoryApp {
             grid: self.grid,
             schedule: self.schedule,
             changes: self.settings.show_changes,
+            tabs: (0..self.docs.len()).map(|i| self.tab_name(i)).collect(),
+            tab: self.front,
             keys: commands::revision(),
         }
     }
@@ -910,10 +926,6 @@ impl StoryApp {
     }
 }
 
-fn timestamp() -> u128 {
-    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_nanos()).unwrap_or(0)
-}
-
 impl eframe::App for StoryApp {
     fn raw_input_hook(&mut self, _ctx: &Context, raw: &mut egui::RawInput) {
         raw.events.append(&mut self.inject);
@@ -971,6 +983,7 @@ impl eframe::App for StoryApp {
         }
 
         self.top_bar(ui);
+        self.tab_bar(ui);
         if self.open {
             self.status_bar(ui);
             self.hint_bar(ui);

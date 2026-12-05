@@ -103,6 +103,10 @@ pub enum Cmd {
     RenameWorkspace,
     DeleteWorkspace,
     ResetWorkspace,
+    NextTab,
+    PrevTab,
+    /// Onglet à afficher.
+    GoTab(usize),
     /// Plan au sol de la séquence du plan actif.
     FloorPlan,
     /// Retour aux pages depuis un gabarit ou un plan au sol.
@@ -258,6 +262,8 @@ pub fn default_shortcut(cmd: &Cmd) -> Option<KeyboardShortcut> {
         Cmd::Zoom100 => (CMD, Key::Num1),
         Cmd::PrevPage => (CMD_ALT, Key::ArrowUp),
         Cmd::NextPage => (CMD_ALT, Key::ArrowDown),
+        Cmd::NextTab => (CMD_ALT, Key::ArrowRight),
+        Cmd::PrevTab => (CMD_ALT, Key::ArrowLeft),
         Cmd::Find => (CMD, Key::F),
         Cmd::CopyShots => (CMD, Key::K),
         Cmd::PasteShots => (CMD_SHIFT, Key::K),
@@ -325,7 +331,7 @@ pub const WITH_SHORTCUT: &[Cmd] = &[
     Cmd::ToFront, Cmd::Forward, Cmd::ToBack, Cmd::Backward, Cmd::FlipH, Cmd::FlipV, Cmd::RotateMinus90, Cmd::Rotate90,
     Cmd::SavePreset, Cmd::AddShot, Cmd::DuplicateShot, Cmd::NewSequence, Cmd::CopyShots, Cmd::PasteShots, Cmd::ImportImages, Cmd::Find,
     Cmd::ToggleGrid, Cmd::ToggleSchedule, Cmd::ToggleGhost, Cmd::Guide(Guide::Thirds), Cmd::ToggleSnap, Cmd::ZoomIn, Cmd::ZoomOut, Cmd::ZoomFit, Cmd::Zoom100,
-    Cmd::FloorPlan, Cmd::TogglePerspective,
+    Cmd::FloorPlan, Cmd::TogglePerspective, Cmd::NextTab, Cmd::PrevTab,
 ];
 
 pub fn label(cmd: &Cmd) -> &'static str {
@@ -432,6 +438,9 @@ pub fn label(cmd: &Cmd) -> &'static str {
         Cmd::RenameWorkspace => tr("Renommer l'espace de travail…"),
         Cmd::DeleteWorkspace => tr("Supprimer l'espace de travail"),
         Cmd::ResetWorkspace => tr("Rétablir l'espace de travail"),
+        Cmd::NextTab => tr("Onglet suivant"),
+        Cmd::PrevTab => tr("Onglet précédent"),
+        Cmd::GoTab(_) => tr("Projet ouvert"),
         Cmd::FloorPlan => tr("Plan au sol"),
         Cmd::LeaveBoard => tr("Revenir aux pages"),
         Cmd::NewMaster => tr("Nouveau gabarit…"),
@@ -472,6 +481,9 @@ pub struct MenuState {
     pub grid: bool,
     pub schedule: bool,
     pub changes: bool,
+    /// Projets ouverts, et celui affiché.
+    pub tabs: Vec<String>,
+    pub tab: Option<usize>,
     /// Change avec les raccourcis.
     pub keys: u64,
 }
@@ -690,6 +702,14 @@ pub fn menus(st: &MenuState) -> Vec<(Top, &'static str, Vec<Entry>)> {
             }
             spaces.push(i(Cmd::ResetWorkspace));
             v.push(Entry::Sub(tr("Espaces de travail").into(), spaces));
+            // Les projets ouverts, comme dans les autres apps du Mac.
+            if !st.tabs.is_empty() {
+                v.push(Sep);
+                v.push(i(Cmd::NextTab));
+                v.push(i(Cmd::PrevTab));
+                v.push(Sep);
+                v.extend(st.tabs.iter().enumerate().map(|(k, t)| named(t.clone(), Cmd::GoTab(k), Some(st.tab == Some(k)))));
+            }
             v
         }),
         (Top::Help, tr("Aide"), vec![i(Cmd::Agents), Sep, i(Cmd::Shortcuts), i(Cmd::CheckUpdates), i(Cmd::About)]),

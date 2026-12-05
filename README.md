@@ -6,7 +6,7 @@ StoryCraft is a native desktop app written in Rust (egui). It targets macOS firs
 
 *[Lire en français](README.fr.md)*
 
-Version 0.5.0. Independent project following the conventions of the ArtCraft suite, not affiliated with ArtCraft.
+Version 0.6.0. Independent project following the conventions of the ArtCraft suite, not affiliated with ArtCraft.
 
 ---
 
@@ -48,6 +48,7 @@ Version 0.5.0. Independent project following the conventions of the ArtCraft sui
 - Personal presets in folders, kept in a folder you can open in the Finder. Import SVG, AI and PDF (as editable paths when possible), PNG, JPG and other images; share them as a single `.storypresets` file.
 
 ### Files
+- Several projects open at once, each in its own tab, with its own undo history, selection and view.
 - `.storycraft` projects, autosave with an adjustable delay, recovery, version history stored in the project file, recent projects with thumbnails. Imported images are stored in the file too.
 - Vector PDF export that matches the preview, all pages or a selection.
 - Presentation PDF: cover, logo, technical fields hidden.
@@ -122,10 +123,11 @@ The second command exports about 110 PDFs (every page format, portrait, landscap
 - **Masters**: the "Masters" panel. "From selection" turns selected objects into a master applied to the shot. Drag a master onto a shot (onto the selection, or onto a sequence header for the whole sequence); double-click it to draw in it, "Done" to go back to the pages. Placement per shot (position, size, flip) is in the "Shot" tab.
 - **Floor plan**: the plan icon at the bottom right, or ⌥⌘B, opens the floor plan of the active shot's sequence (right-click it for the others). Use the "Top view" presets. With a camera selected, "Properties" links it to a shot; with two characters selected, it sets the 180° line. In the PDF export, tick "Floor plans before their sequence".
 - **Perspective grid**: "Shot" tab, 1, 2 or 3 points; drag the vanishing points on the page. ⌥⌘R shows or hides the grids.
+- **Tabs**: "New" and "Open" add a tab; the tab bar appears with the second project. ⌥⌘→ and ⌥⌘← move between tabs, "Window" lists them, ⌘W closes the one shown (middle click or the cross for another). When you leave a tab, its changes are written to its file if autosave is on, otherwise to a recovery copy. Opening a file that is already open shows its tab. The house shows the home screen without closing anything.
 
 ## AI agents (MCP)
 
-StoryCraft contains an MCP server. Claude, Claude Code, Codex, Cursor, VS Code, Windsurf, Gemini CLI or LM Studio can create and draw a storyboard in the open app while you watch. The app opens by itself at the first call.
+StoryCraft contains an MCP server. Claude, Claude Code, Codex, Cursor, VS Code, Windsurf, Gemini CLI or LM Studio can create and draw a storyboard in the open app while you watch. The app opens by itself at the first call. With several tabs, the agent works on the one shown; a project it creates or opens gets a new tab.
 
 ### Connecting an agent
 
@@ -191,7 +193,7 @@ Autosave writes to the project file four seconds after the last change (the dela
 
 A version of the project is kept when you save, then every ten minutes of work ("File › Version History…"). The history and the revisions are in the project file: they follow it when it is moved or sent. "File › Copy to Send, Without History…" saves a copy without them. The history that version 0.3 kept on the computer moves into the file the first time you save.
 
-A project opened in version 0.5 is saved in a new format (masters, floor plans, perspective grids) that earlier versions cannot read. Projects from versions 0.1 to 0.4 open as they are. A project from a newer version is not opened: the app says so and offers to look for the update.
+A project opened in version 0.5 or later is saved in a new format (masters, floor plans, perspective grids) that earlier versions cannot read. Projects from versions 0.1 to 0.4 open as they are. A project from a newer version is not opened: the app says so and offers to look for the update.
 
 Imported images larger than 4096 px are reduced, and some formats are converted: keep your originals.
 

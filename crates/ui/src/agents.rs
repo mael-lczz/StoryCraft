@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 use storycraft_core::*;
 use storycraft_mcp::channel::{Listener, Request};
-use storycraft_mcp::{Host, Reply, connect, host, tools};
+use storycraft_mcp::{Host, Reply, connect, tools};
 
 #[derive(Default)]
 pub struct Agents {
@@ -183,16 +183,10 @@ impl Host for StoryApp {
         self.toast(tr("Agent IA : projet enregistré."));
         Ok(())
     }
+    /// Le projet ouvert reste dans son onglet : rien n'est perdu en en ouvrant un autre.
     fn leave(&mut self) -> Result<(), String> {
         self.finish_edits();
-        if !self.open || !self.dirty {
-            return Ok(());
-        }
-        match self.path.clone() {
-            // Sans enregistrement automatique, écrire dans le fichier revient à l'utilisateur.
-            Some(p) if self.settings.autosave => self.try_save(&p),
-            _ => Err(host::not_saved().into()),
-        }
+        Ok(())
     }
     fn undo(&mut self) -> Result<(), String> {
         if self.agents.steps == 0 || self.agents.rev != self.rev {

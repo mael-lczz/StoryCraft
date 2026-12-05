@@ -30,6 +30,7 @@ mod settings;
 mod shots;
 mod snap;
 mod state;
+mod tabs;
 mod theme;
 mod transfer;
 mod updates;

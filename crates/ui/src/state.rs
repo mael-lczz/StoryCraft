@@ -193,7 +193,8 @@ pub enum After {
     OpenPath(std::path::PathBuf),
     /// Ancien état du projet ouvert, à ouvrir comme projet sans nom.
     OpenCopy(Box<Project>),
-    Home,
+    /// Fermer l'onglet affiché.
+    Close,
     Quit,
     /// Quitter et rouvrir l'app mise à jour.
     Restart,

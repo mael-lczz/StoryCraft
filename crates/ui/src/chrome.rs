@@ -23,7 +23,7 @@ impl StoryApp {
                     self.run(&ui.ctx().clone(), Cmd::About);
                 }
                 if self.icon_button(ui, "house", 15.0, !self.open, tr("Accueil")).clicked() && self.open {
-                    self.guard(After::Home);
+                    self.show_home();
                 }
                 if self.icon_button(ui, "settings", 15.0, false, commands::label(&Cmd::Settings)).clicked() {
                     self.run(&ui.ctx().clone(), Cmd::Settings);
@@ -87,7 +87,8 @@ impl StoryApp {
                     // Nom du document, au milieu de la place restante.
                     let name = match &self.path {
                         Some(p) => p.file_name().unwrap_or_default().to_string_lossy().into_owned(),
-                        None => tr("Sans titre").into(),
+                        None if self.project.title.trim().is_empty() => tr("Sans titre").into(),
+                        None => self.project.title.trim().into(),
                     };
                     let t = format!("{name} @ {:.0} %{}", self.zoom * 72.0 / 96.0 * 100.0, if self.dirty { " •" } else { "" });
                     let r = ui.available_rect_before_wrap();

@@ -12,7 +12,7 @@ impl StoryApp {
     pub fn run(&mut self, ctx: &egui::Context, cmd: Cmd) {
         let needs_project = !matches!(
             cmd,
-            Cmd::New | Cmd::Open | Cmd::OpenRecent(_) | Cmd::ClearRecent | Cmd::ToggleAutosave | Cmd::ToggleSnap | Cmd::Settings | Cmd::Quit | Cmd::Shortcuts | Cmd::Agents | Cmd::About | Cmd::ImportCsv | Cmd::ImportPresets | Cmd::PresetsFolder | Cmd::CheckUpdates | Cmd::Guide(_) | Cmd::ToggleGhost
+            Cmd::New | Cmd::Open | Cmd::OpenRecent(_) | Cmd::ClearRecent | Cmd::ToggleAutosave | Cmd::ToggleSnap | Cmd::Settings | Cmd::Quit | Cmd::Shortcuts | Cmd::Agents | Cmd::About | Cmd::ImportCsv | Cmd::ImportPresets | Cmd::PresetsFolder | Cmd::CheckUpdates | Cmd::Guide(_) | Cmd::ToggleGhost | Cmd::NextTab | Cmd::PrevTab | Cmd::GoTab(_)
         );
         if needs_project && !self.open {
             return;
@@ -29,7 +29,10 @@ impl StoryApp {
                 self.settings.recent.clear();
                 let _ = self.settings.save();
             }
-            Cmd::Close => self.guard(After::Home),
+            Cmd::Close => self.guard(After::Close),
+            Cmd::NextTab => self.cycle_tab(1),
+            Cmd::PrevTab => self.cycle_tab(-1),
+            Cmd::GoTab(i) => self.switch_tab(i),
             Cmd::Save => {
                 self.save();
             }

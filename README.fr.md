@@ -6,7 +6,7 @@ StoryCraft est une application native écrite en Rust (egui). Elle vise d'abord 
 
 *[Read in English](README.md)*
 
-Version 0.5.0. Projet indépendant, dans les conventions de la suite ArtCraft, non affilié à ArtCraft.
+Version 0.6.0. Projet indépendant, dans les conventions de la suite ArtCraft, non affilié à ArtCraft.
 
 ---
 
@@ -48,6 +48,7 @@ Version 0.5.0. Projet indépendant, dans les conventions de la suite ArtCraft, n
 - Presets personnels en dossiers, dans un dossier à ouvrir dans le Finder. Import de SVG, AI et PDF (en tracés modifiables quand c'est possible), PNG, JPG et autres images ; partage en un seul fichier `.storypresets`.
 
 ### Fichiers
+- Plusieurs projets ouverts à la fois, chacun dans son onglet, avec son historique d'annulation, sa sélection et sa vue.
 - Projets `.storycraft`, sauvegarde automatique au délai réglable, récupération, historique de versions dans le fichier du projet, projets récents avec vignettes. Les images importées sont aussi dans le fichier.
 - Export PDF vectoriel, fidèle à l'aperçu, de toutes les pages ou d'une partie.
 - PDF de présentation : couverture, logo, champs techniques masqués.
@@ -122,10 +123,11 @@ La seconde commande exporte environ 110 PDF (tous les formats de page, portrait,
 - **Gabarits** : panneau « Gabarits ». « Depuis la sélection » fait des objets choisis un gabarit appliqué au plan. Glisser un gabarit sur un plan (sur la sélection, ou sur un en-tête de séquence pour toute la séquence) ; double-clic pour le dessiner, « Terminé » pour revenir aux pages. Le placement propre à chaque plan (position, taille, miroir) est dans l'onglet « Plan ».
 - **Plan au sol** : l'icône de plan en bas à droite, ou ⌥⌘B, ouvre le plan au sol de la séquence du plan actif (clic droit pour les autres). Presets « Vue de dessus ». Une caméra sélectionnée se lie à un plan dans « Propriétés » ; deux personnages sélectionnés y donnent l'axe des 180°. Dans l'export PDF, cocher « Plans au sol avant leur séquence ».
 - **Grille de perspective** : onglet « Plan », 1, 2 ou 3 points ; glisser les points de fuite sur la page. ⌥⌘R affiche ou masque les grilles.
+- **Onglets** : « Nouveau » et « Ouvrir » ajoutent un onglet ; la barre d'onglets apparaît dès le deuxième projet. ⌥⌘→ et ⌥⌘← passent d'un onglet à l'autre, « Fenêtre » les liste, ⌘W ferme celui affiché (clic du milieu ou croix pour un autre). En quittant un onglet, ses modifications sont écrites dans son fichier si l'enregistrement automatique est actif, sinon dans une copie de récupération. Ouvrir un fichier déjà ouvert affiche son onglet. La maison montre l'accueil sans rien fermer.
 
 ## Agents IA (MCP)
 
-StoryCraft contient un serveur MCP. Claude, Claude Code, Codex, Cursor, VS Code, Windsurf, Gemini CLI ou LM Studio peuvent créer et dessiner un storyboard dans l'app ouverte, sous vos yeux. L'app s'ouvre seule au premier appel.
+StoryCraft contient un serveur MCP. Claude, Claude Code, Codex, Cursor, VS Code, Windsurf, Gemini CLI ou LM Studio peuvent créer et dessiner un storyboard dans l'app ouverte, sous vos yeux. L'app s'ouvre seule au premier appel. Avec plusieurs onglets, l'agent travaille sur celui affiché ; un projet qu'il crée ou ouvre prend un nouvel onglet.
 
 ### Connecter un agent
 
@@ -191,7 +193,7 @@ La sauvegarde automatique écrit dans le fichier du projet quatre secondes aprè
 
 Une version du projet est gardée à l'enregistrement, puis toutes les dix minutes de travail (« Fichier › Historique des versions… »). L'historique et les révisions sont dans le fichier du projet : ils le suivent s'il est déplacé ou envoyé. « Fichier › Copie à envoyer, sans historique… » en enregistre une copie sans eux. L'historique que la version 0.3 gardait sur l'ordinateur passe dans le fichier au premier enregistrement.
 
-Un projet ouvert dans la version 0.5 s'enregistre dans un nouveau format (gabarits, plans au sol, grilles de perspective) que les versions précédentes ne savent pas lire. Les projets des versions 0.1 à 0.4 s'ouvrent tels quels. Un projet d'une version plus récente ne s'ouvre pas : l'app le dit et propose de chercher la mise à jour.
+Un projet ouvert à partir de la version 0.5 s'enregistre dans un nouveau format (gabarits, plans au sol, grilles de perspective) que les versions précédentes ne savent pas lire. Les projets des versions 0.1 à 0.4 s'ouvrent tels quels. Un projet d'une version plus récente ne s'ouvre pas : l'app le dit et propose de chercher la mise à jour.
 
 Les images importées de plus de 4096 px sont réduites, et certains formats sont convertis : gardez vos originaux.
 
